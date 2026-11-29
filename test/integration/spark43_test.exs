@@ -275,6 +275,97 @@ defmodule SparkEx.Integration.Spark43Test do
       assert one_row(from_explorer) == %{"ts" => value}
     end
 
+    test "create_dataframe honours precision 7 and 8", %{session: session} do
+      for {value, type} <- [
+            {Nanos.new(~N[2020-01-01 13:24:35.123456], 700, 7), :timestamp_ntz_nanos},
+            {Nanos.new(~N[2020-01-01 13:24:35.123456], 780, 8), :timestamp_ntz_nanos},
+            {Nanos.new(~U[2020-01-01 13:24:35.123456Z], 780, 8), :timestamp_ltz_nanos}
+          ] do
+        assert {:ok, df} = SparkEx.create_dataframe(session, [%{"t" => value}])
+
+        assert {:ok, %{kind: {:struct, %{fields: [%{data_type: %{kind: {^type, declared}}}]}}}} =
+                 DataFrame.schema(df)
+
+        assert declared.precision == value.precision
+        assert one_row(df) == %{"t" => value}
+      end
+
+      nanos =
+        Explorer.Series.cast(
+          Explorer.Series.from_list([1_577_885_075_123_456_789]),
+          {:naive_datetime, :nanosecond}
+        )
+
+      assert {:ok, df} =
+               SparkEx.create_dataframe(session, Explorer.DataFrame.new(%{"t" => nanos}),
+                 schema: "t TIMESTAMP_NTZ(8)"
+               )
+
+      assert one_row(df) == %{"t" => Nanos.new(~N[2020-01-01 13:24:35.123456], 780, 8)}
+    end
+
+    test "nanoseconds survive next to, and inside, complex columns", %{session: session} do
+      ntz = Nanos.new(~N[2020-01-01 13:24:35.123456], 789, 9)
+      time = Nanos.new(~T[13:24:35.123456], 789, 9)
+
+      assert {:ok, df} =
+               SparkEx.create_dataframe(session, [%{"l" => [1, 2], "t" => ntz, "c" => time}])
+
+      assert one_row(df) == %{"l" => [1, 2], "t" => ntz, "c" => time}
+
+      assert {:ok, df} = SparkEx.create_dataframe(session, [%{"l" => [ntz, nil]}])
+      assert one_row(df) == %{"l" => [ntz, nil]}
+
+      nanos =
+        Explorer.Series.cast(
+          Explorer.Series.from_list([1_577_885_075_123_456_789]),
+          {:naive_datetime, :nanosecond}
+        )
+
+      frame = Explorer.DataFrame.new(%{"l" => Explorer.Series.from_list([[1, 2]]), "t" => nanos})
+      assert {:ok, df} = SparkEx.create_dataframe(session, frame)
+      assert one_row(df) == %{"l" => [1, 2], "t" => ntz}
+    end
+
+    test "the flag is read when the frame is created, not from a cache", %{session: session} do
+      {:ok, fresh} = SparkEx.new_session(session)
+      Process.unlink(fresh)
+      on_exit(fn -> if Process.alive?(fresh), do: Session.stop(fresh) end)
+
+      # Warm the session's cached local-relation configs while the flag is off.
+      assert {:ok, warm} = SparkEx.create_dataframe(fresh, [%{"a" => 1}])
+      assert one_row(warm) == %{"a" => 1}
+
+      # A SQL SET does not go through Session.config_set/2.
+      assert {:ok, _} = fresh |> SparkEx.sql("SET #{@nanos_flag}=true") |> DataFrame.collect()
+
+      nanos =
+        Explorer.Series.cast(
+          Explorer.Series.from_list([1_577_885_075_123_456_789]),
+          {:naive_datetime, :nanosecond}
+        )
+
+      assert {:ok, df} = SparkEx.create_dataframe(fresh, Explorer.DataFrame.new(%{"t" => nanos}))
+      assert one_row(df) == %{"t" => Nanos.new(~N[2020-01-01 13:24:35.123456], 789, 9)}
+    end
+
+    test "an Explorer frame with an explicit microsecond schema is truncated", %{
+      session: session
+    } do
+      nanos =
+        Explorer.Series.cast(
+          Explorer.Series.from_list([1_577_885_075_123_456_789]),
+          {:naive_datetime, :nanosecond}
+        )
+
+      assert {:ok, df} =
+               SparkEx.create_dataframe(session, Explorer.DataFrame.new(%{"t" => nanos}),
+                 schema: "t TIMESTAMP_NTZ"
+               )
+
+      assert one_row(df) == %{"t" => ~N[2020-01-01 13:24:35.123456]}
+    end
+
     test "an Explorer frame falls back to microseconds when the flag is off", %{session: session} do
       :ok = Session.config_set(session, [{@nanos_flag, "false"}])
 
@@ -333,6 +424,75 @@ defmodule SparkEx.Integration.Spark43Test do
       assert {:error, %SparkEx.Error.Remote{operation_id: failed_id}} = DataFrame.collect(failing)
       assert is_binary(failed_id)
       assert failed_id != operation_id
+      assert {:ok, ^failed_id} = DataFrame.last_operation_id(df)
+    end
+
+    test "a new session outlives the session it was started from", %{session: session} do
+      {:ok, other} = SparkEx.new_session(session)
+      Process.unlink(other)
+      on_exit(fn -> if Process.alive?(other), do: Session.stop(other) end)
+
+      ref = Process.monitor(session)
+      Session.stop(session)
+      assert_receive {:DOWN, ^ref, :process, _pid, _reason}, 15_000
+
+      assert Process.alive?(other)
+      assert {:ok, [%{"x" => 1}]} = other |> SparkEx.sql("SELECT 1 AS x") |> DataFrame.collect()
+    end
+
+    test "to_local_iterator reports its operation ID", %{session: session} do
+      test_pid = self()
+      df = SparkEx.sql(session, "SELECT 1 AS x")
+
+      assert {:ok, stream} =
+               DataFrame.to_local_iterator(df,
+                 on_operation_id: &send(test_pid, {:operation_id, &1})
+               )
+
+      assert [ok: %{"x" => 1}] = Enum.to_list(stream)
+      assert_received {:operation_id, operation_id}
+      assert {:ok, ^operation_id} = DataFrame.last_operation_id(df)
+    end
+
+    test "a failing :on_operation_id callback does not affect the action", %{session: session} do
+      df = SparkEx.sql(session, "SELECT 1 AS x")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, [%{"x" => 1}]} =
+                   DataFrame.collect(df, on_operation_id: fn _id -> raise "boom" end)
+        end)
+
+      assert log =~ ":on_operation_id callback raised: boom"
+      assert Process.alive?(session)
+    end
+
+    test "non-reattachable telemetry reports the operation ID that was sent", %{
+      session: session
+    } do
+      test_pid = self()
+      handler = "spark43-rpc-stop-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        handler,
+        [:spark_ex, :rpc, :stop],
+        fn _event, _measurements, metadata, _config -> send(test_pid, {:rpc_stop, metadata}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      df = SparkEx.sql(session, "SELECT 1 AS x")
+
+      assert {:ok, [%{"x" => 1}]} =
+               DataFrame.collect(df,
+                 reattachable: false,
+                 on_operation_id: &send(test_pid, {:operation_id, &1})
+               )
+
+      assert_received {:operation_id, operation_id}
+      assert_received {:rpc_stop, %{operation_id: ^operation_id}}
+      assert {:ok, ^operation_id} = DataFrame.last_operation_id(df)
     end
   end
 end

@@ -90,7 +90,7 @@ jobs:
           "1.19",
           "1.20"
           ]
-        spark: ["3.5", "4.0", "4.1", "4.2", "4.3"]
+        spark: ["3.5", "4.1", "4.2", "4.3"]
     env:
       MIX_ENV: test
       SPARK_HOME: ${{ github.workspace }}/spark-dist
@@ -109,9 +109,6 @@ jobs:
             3.5) echo "spark_full=3.5.4" >> "$GITHUB_OUTPUT"
                  echo "spark_dist=spark-3.5.4-bin-hadoop3" >> "$GITHUB_OUTPUT"
                  echo "spark_packages=org.apache.spark:spark-connect_2.12:3.5.4" >> "$GITHUB_OUTPUT" ;;
-            4.0) echo "spark_full=4.0.0" >> "$GITHUB_OUTPUT"
-                 echo "spark_dist=spark-4.0.0-bin-hadoop3" >> "$GITHUB_OUTPUT"
-                 echo "spark_packages=" >> "$GITHUB_OUTPUT" ;;
             4.1) echo "spark_full=4.1.1" >> "$GITHUB_OUTPUT"
                  echo "spark_dist=spark-4.1.1-bin-hadoop3" >> "$GITHUB_OUTPUT"
                  echo "spark_packages=" >> "$GITHUB_OUTPUT" ;;
@@ -217,7 +214,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        spark: ["3.5", "4.0", "4.1", "4.2", "4.3"]
+        spark: ["3.5", "4.1", "4.2", "4.3"]
     env:
       MIX_ENV: dev
       SPARK_HOME: ${{ github.workspace }}/spark-dist
@@ -236,9 +233,6 @@ jobs:
             3.5) echo "spark_full=3.5.4" >> "$GITHUB_OUTPUT"
                  echo "spark_dist=spark-3.5.4-bin-hadoop3" >> "$GITHUB_OUTPUT"
                  echo "spark_packages=org.apache.spark:spark-connect_2.12:3.5.4" >> "$GITHUB_OUTPUT" ;;
-            4.0) echo "spark_full=4.0.0" >> "$GITHUB_OUTPUT"
-                 echo "spark_dist=spark-4.0.0-bin-hadoop3" >> "$GITHUB_OUTPUT"
-                 echo "spark_packages=" >> "$GITHUB_OUTPUT" ;;
             4.1) echo "spark_full=4.1.1" >> "$GITHUB_OUTPUT"
                  echo "spark_dist=spark-4.1.1-bin-hadoop3" >> "$GITHUB_OUTPUT"
                  echo "spark_packages=" >> "$GITHUB_OUTPUT" ;;

@@ -90,35 +90,54 @@ with `DATETIME_OVERFLOW` rather than arriving truncated.
 - `Functions.lit/1` turns a `%SparkEx.Nanos{}` into a literal of the matching
   type. Plain `Time` / `NaiveDateTime` / `DateTime` literals keep their
   microsecond types.
-- `create_dataframe/3` accepts `%SparkEx.Nanos{}` values in top-level columns of
-  row data and declares those columns with their precision (`TIME(9)`,
-  `TIMESTAMP_NTZ(9)`, …). A column must not mix `Nanos` with other values.
+- `create_dataframe/3` accepts `%SparkEx.Nanos{}` values in row data, at the
+  top level or nested in lists and maps, and declares them with their
+  precision (`TIME(9)`, `TIMESTAMP_NTZ(7)`, …). A column must not mix `Nanos`
+  with other values.
 - For an Explorer frame without an explicit schema, nanosecond timestamp
   columns are declared as `TIMESTAMP_NTZ(9)` / `TIMESTAMP_LTZ(9)` when the
   session has the preview flag enabled, and as the microsecond `TIMESTAMP_NTZ`
-  / `TIMESTAMP` otherwise. Pass `schema:` to choose explicitly.
+  / `TIMESTAMP` otherwise (the payload is truncated to match). The flag is read
+  from the server for each such frame, so a SQL `SET` takes effect immediately.
+  Pass `schema:` to choose explicitly: a microsecond type truncates, a
+  `TIMESTAMP_*(p)` type keeps `p` digits.
 
-Known limits: complex columns that take the JSON projection fallback arrive as
-ISO strings, and `Nanos` values nested inside lists or maps are not accepted by
-`create_dataframe/3`.
+Data with a `TIMESTAMP_NTZ(p)` / `TIMESTAMP_LTZ(p)` column of precision 7 or 8
+is sent as JSON text instead of Arrow, like frames with complex columns: Spark
+reads an Arrow nanosecond column as precision 9 and Explorer cannot write the
+field metadata that says otherwise. This is lossless but slower for large
+frames; use precision 9 to stay on the Arrow path.
+
+Known limit: when a query result needs the JSON projection fallback (a complex
+column Explorer cannot decode from Arrow), nanosecond values inside that column
+arrive as ISO strings.
 
 ## Sessions and operation IDs
 
 `SparkEx.new_session/1` (`Session.new_session/1`) starts an independent session
-on the same connection settings. Unlike `clone_session/2` nothing is copied: the
-new session has a fresh ID and server defaults. It issues no RPC and works on
-every supported server.
+on the same connection settings (including `:grpc_opts`). Unlike
+`clone_session/2` nothing is copied: the new session has a fresh ID and server
+defaults. It issues no RPC and works on every supported server. The new session
+is linked to the calling process, not to the session it was started from, so
+either can be stopped without affecting the other.
 
 Every execution now carries a client-generated operation ID:
 
-- pass `on_operation_id: fun` to an action to receive the ID before the request
-  is sent, e.g. to interrupt it from another process with
-  `SparkEx.interrupt_operation/2`;
+- pass `on_operation_id: fun` to an action (including `to_local_iterator/2`) to
+  receive the ID before the request is sent, e.g. to interrupt it from another
+  process with `SparkEx.interrupt_operation/2`. The callback usually runs in
+  the session process: keep it short. If it raises, the failure is logged and
+  the action continues;
 - a failed execution carries it in `SparkEx.Error.Remote`'s `:operation_id`;
-- `DataFrame.last_operation_id/1` returns the ID of the session's last action.
-  This is session-wide state, so prefer `:on_operation_id` when actions overlap.
+- `DataFrame.last_operation_id/1` returns the ID of the session's last action,
+  whether it succeeded, failed on the server or is a stream still being
+  consumed. A failure that never reached the server (for example a transport
+  error) does not update it. This is session-wide state, so prefer
+  `:on_operation_id` when actions overlap.
 
-A non-reattachable execution uses a fresh ID per retry attempt.
+A non-reattachable execution uses a fresh ID per retry: the first attempt's ID
+is the one in the `[:spark_ex, :rpc, ...]` telemetry span, and each retry's
+`[:spark_ex, :retry, :attempt]` event carries the ID of the attempt that failed.
 
 ## Stream deadlines
 

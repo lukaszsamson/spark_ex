@@ -587,7 +587,7 @@ defmodule SparkEx.Connect.Client do
         |> execute_reattachable(request, operation_id, timeout, opts, decode_fn)
         |> attach_operation_id(operation_id)
       else
-        execute_plan_non_reattachable(session, request, timeout, opts, decode_fn)
+        execute_plan_non_reattachable(session, request, operation_id, timeout, opts, decode_fn)
       end
     end)
   end
@@ -604,11 +604,25 @@ defmodule SparkEx.Connect.Client do
   defp attach_operation_id(other, _operation_id), do: other
 
   # `:on_operation_id` is called with the ID before the RPC is issued, so the
-  # caller learns it while the operation is still running.
+  # caller learns it while the operation is still running. The callback runs
+  # in the process issuing the RPC (the session process for most actions), so
+  # a failing callback is logged and ignored rather than allowed to take that
+  # process down.
   defp notify_operation_id(opts, operation_id) do
     case Keyword.get(opts, :on_operation_id) do
-      fun when is_function(fun, 1) -> fun.(operation_id)
-      _ -> :ok
+      fun when is_function(fun, 1) ->
+        try do
+          fun.(operation_id)
+        rescue
+          exception ->
+            Logger.warning(":on_operation_id callback raised: " <> Exception.message(exception))
+        catch
+          kind, reason ->
+            Logger.warning(":on_operation_id callback failed: #{inspect({kind, reason})}")
+        end
+
+      _ ->
+        :ok
     end
 
     :ok
@@ -655,6 +669,7 @@ defmodule SparkEx.Connect.Client do
     with :ok <- validate_tags(tags) do
       operation_id = generate_operation_id()
       request = build_execute_request(session, plan, tags, operation_id, true, opts)
+      notify_operation_id(opts, operation_id)
 
       execute_reattachable(session, request, operation_id, timeout, opts, fn responses ->
         {:ok, responses}
@@ -679,6 +694,7 @@ defmodule SparkEx.Connect.Client do
     release_timeout = Keyword.get(opts, :release_execute_timeout, @release_execute_timeout)
     operation_id = generate_operation_id()
     request = build_managed_stream_request(session, plan, operation_id, opts)
+    notify_operation_id(opts, operation_id)
 
     release_fun =
       Keyword.get(opts, :release_execute_fun, fn release_opts ->
@@ -2716,18 +2732,36 @@ defmodule SparkEx.Connect.Client do
     end
   end
 
-  defp execute_plan_non_reattachable(session, request, timeout, opts, decode_fn) do
+  defp execute_plan_non_reattachable(
+         session,
+         request,
+         first_operation_id,
+         timeout,
+         opts,
+         decode_fn
+       ) do
     # Pass :session so per-session retry policies apply (matches add_artifacts/2
     # and dispatch_unary_rpc/4). Without it RetryPolicyRegistry.policy_for(nil, ...)
     # would ignore session.retry_policies (FABLE-37). Caller-supplied :session in
     # opts wins via Keyword.put_new.
     #
-    # Each attempt carries a fresh operation ID: the server may already have
+    # Each retry carries a fresh operation ID: the server may already have
     # registered the previous one, and re-sending it would be answered with
-    # INVALID_HANDLE.OPERATION_ALREADY_EXISTS instead of a new execution.
+    # INVALID_HANDLE.OPERATION_ALREADY_EXISTS instead of a new execution. The
+    # first attempt uses the ID the RPC telemetry span was opened with; a
+    # retry's ID is reported by its `[:spark_ex, :retry, :attempt]` event and
+    # by the outcome.
+    attempts = :counters.new(1, [])
+
     retry_with_backoff(
       fn ->
-        operation_id = generate_operation_id()
+        :counters.add(attempts, 1, 1)
+
+        operation_id =
+          if :counters.get(attempts, 1) == 1,
+            do: first_operation_id,
+            else: generate_operation_id()
+
         notify_operation_id(opts, operation_id)
         request = %{request | operation_id: operation_id}
 
@@ -2795,6 +2829,7 @@ defmodule SparkEx.Connect.Client do
             %{
               grpc_status: error.grpc_status,
               error: error,
+              operation_id: error.operation_id,
               max_retries: policy.max_retries,
               retry_delay_ms: error.retry_delay_ms
             }

@@ -706,7 +706,7 @@ defmodule SparkEx.Spark43Test do
   end
 
   describe "Session.new_session/1 on a stub" do
-    test "the public wrappers delegate to the :new_session call" do
+    test "the public wrappers ask the session for start options" do
       {:ok, stub} =
         Agent.start_link(fn -> nil end)
         |> then(fn {:ok, _agent} ->
@@ -717,7 +717,36 @@ defmodule SparkEx.Spark43Test do
           end)
         end)
 
-      assert {:ok, :new_session} = SparkEx.new_session(stub)
+      assert {:ok, :new_session_opts} = SparkEx.new_session(stub)
+    end
+
+    test "start options carry the connection settings but not the session identity" do
+      state = %SparkEx.Session{
+        connect_opts: %{host: "spark.test", port: 15_002, session_id: "old-session"},
+        grpc_opts: [adapter_opts: [connect_timeout: 1_234]],
+        user_id: "user",
+        client_type: "client",
+        session_id: "old-session",
+        server_side_session_id: "server-side"
+      }
+
+      assert {:reply, {:ok, opts}, ^state} =
+               SparkEx.Session.handle_call(:new_session_opts, {self(), make_ref()}, state)
+
+      assert opts[:grpc_opts] == [adapter_opts: [connect_timeout: 1_234]]
+      assert opts[:connect_opts] == %{host: "spark.test", port: 15_002}
+      assert opts[:user_id] == "user"
+      assert is_binary(opts[:session_id]) and opts[:session_id] != "old-session"
+      refute Keyword.has_key?(opts, :server_side_session_id)
+    end
+  end
+
+  describe "last operation ID" do
+    test "a stream reports its operation ID to the session" do
+      state = %SparkEx.Session{session_id: "s", last_operation_id: "previous"}
+
+      assert {:noreply, %{last_operation_id: "next"}} =
+               SparkEx.Session.handle_cast({:put_last_operation_id, "next"}, state)
     end
   end
 end

@@ -375,7 +375,8 @@ SPARK_REMOTE="sc://localhost:15002" mix test
 SPARK_REMOTE="sc://my-spark-host:15002" mix test
 ```
 
-Older servers (3.5, 4.0, 4.1, 4.2) remain supported; integration tests that
+Older servers (3.5, 4.0, 4.1, 4.2) remain supported (Spark 4.0 has reached end
+of life and is no longer part of the CI matrix); integration tests that
 need a newer server are excluded automatically via `min_spark` tags when the
 server doesn't advertise that version. Spark 4.2 also ships a set of provider fixtures (CDC, real-time
 streaming, pending-operation cancellation) for tests gated behind

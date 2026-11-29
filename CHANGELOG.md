@@ -24,8 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps nanosecond dtypes, and `lit/1` / `create_dataframe/3` accept
   `%SparkEx.Nanos{}`. Explorer frames with nanosecond timestamps are declared
   as `TIMESTAMP_*(9)` when the session has
-  `spark.sql.timestampNanosTypes.enabled`.
-- `SparkEx.new_session/1` starts an independent session on the same connection.
+  `spark.sql.timestampNanosTypes.enabled` (read from the server per frame).
+  Timestamp columns of precision 7 or 8 are sent as JSON text, since Explorer
+  cannot write the Arrow field metadata Spark needs for them.
+- `SparkEx.new_session/1` starts an independent session with the same
+  connection settings, linked to the caller rather than to the source session.
 - Operation IDs: every execution carries a client-generated ID, reported via
   the `:on_operation_id` action option, `SparkEx.Error.Remote`'s
   `:operation_id` and `DataFrame.last_operation_id/1`.
@@ -43,9 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `create_dataframe/3` truncates nanosecond Explorer timestamps to microseconds
   when it declares the column as `TIMESTAMP` / `TIMESTAMP_NTZ`; Spark 4.3 rejects
   a nanosecond Arrow column for a microsecond type.
+- Cloned sessions keep the `:grpc_opts` the source session was started with.
 
 ### Changed
 
+- CI no longer runs against Spark 4.0, which has reached end of life.
 - Non-reattachable executions now send a client-generated operation ID (a fresh
   one per retry attempt); previously the server assigned it.
 - The function parity inventory is pinned to PySpark 4.3.
