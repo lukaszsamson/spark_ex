@@ -295,6 +295,32 @@ defmodule Spark.Connect.Expression.Literal.Time do
   field(:precision, 2, proto3_optional: true, type: :int32)
 end
 
+defmodule Spark.Connect.Expression.Literal.TimestampNTZNanos do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "spark.connect.Expression.Literal.TimestampNTZNanos",
+    protoc_gen_elixir_version: "0.17.0",
+    syntax: :proto3
+
+  field(:epoch_micros, 1, type: :int64, json_name: "epochMicros")
+  field(:nanos_within_micro, 2, type: :int32, json_name: "nanosWithinMicro")
+  field(:precision, 3, proto3_optional: true, type: :int32)
+end
+
+defmodule Spark.Connect.Expression.Literal.TimestampLTZNanos do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "spark.connect.Expression.Literal.TimestampLTZNanos",
+    protoc_gen_elixir_version: "0.17.0",
+    syntax: :proto3
+
+  field(:epoch_micros, 1, type: :int64, json_name: "epochMicros")
+  field(:nanos_within_micro, 2, type: :int32, json_name: "nanosWithinMicro")
+  field(:precision, 3, proto3_optional: true, type: :int32)
+end
+
 defmodule Spark.Connect.Expression.Literal do
   @moduledoc false
 
@@ -339,6 +365,19 @@ defmodule Spark.Connect.Expression.Literal do
   )
 
   field(:time, 26, type: Spark.Connect.Expression.Literal.Time, oneof: 0)
+
+  field(:timestamp_ntz_nanos, 29,
+    type: Spark.Connect.Expression.Literal.TimestampNTZNanos,
+    json_name: "timestampNtzNanos",
+    oneof: 0
+  )
+
+  field(:timestamp_ltz_nanos, 30,
+    type: Spark.Connect.Expression.Literal.TimestampLTZNanos,
+    json_name: "timestampLtzNanos",
+    oneof: 0
+  )
+
   field(:data_type, 100, type: Spark.Connect.DataType, json_name: "dataType")
 end
 

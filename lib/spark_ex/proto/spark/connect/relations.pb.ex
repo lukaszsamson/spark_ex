@@ -215,6 +215,7 @@ defmodule Spark.Connect.Relation do
     oneof: 0
   )
 
+  field(:zip, 48, type: Spark.Connect.Zip, oneof: 0)
   field(:fill_na, 90, type: Spark.Connect.NAFill, json_name: "fillNa", oneof: 0)
   field(:drop_na, 91, type: Spark.Connect.NADrop, json_name: "dropNa", oneof: 0)
   field(:replace, 92, type: Spark.Connect.NAReplace, oneof: 0)
@@ -1516,4 +1517,16 @@ defmodule Spark.Connect.NearestByJoin do
   field(:join_type, 5, type: :string, json_name: "joinType")
   field(:mode, 6, type: :string)
   field(:direction, 7, type: :string)
+end
+
+defmodule Spark.Connect.Zip do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "spark.connect.Zip",
+    protoc_gen_elixir_version: "0.17.0",
+    syntax: :proto3
+
+  field(:left, 1, type: Spark.Connect.Relation)
+  field(:right, 2, type: Spark.Connect.Relation)
 end

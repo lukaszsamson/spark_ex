@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Spark 4.3
+
+- Vendored protocol updated to Spark 4.3.0; Spark 3.5–4.2 servers remain
+  supported. See [Spark 4.3 APIs and compatibility](docs/spark_43.md).
+- `DataFrame.zip/2` (Spark 4.3 `Zip` relation).
+- New functions: `to_base32`, `from_base32`, `jaro_winkler_similarity`, `hmac`,
+  `collect_union`, `counter_diff`, `unix_nanos`, `timestamp_nanos`,
+  `variant_set`, `try_variant_set`, `variant_insert`, `try_variant_insert`,
+  `variant_array_append`, `try_variant_array_append`, `variant_delete`,
+  `variant_strip_nulls`.
+- `instr/3,4` (start, occurrence) and `regexp_replace/4` (position).
+- Nanosecond temporal support: `SparkEx.Nanos`, the `{:timestamp_ntz, p}` /
+  `{:timestamp_ltz, p}` types (p in 7–9) and `TIME(7..9)`. Row results return
+  `%SparkEx.Nanos{}` for columns declared with precision 7–9, `to_explorer/2`
+  keeps nanosecond dtypes, and `lit/1` / `create_dataframe/3` accept
+  `%SparkEx.Nanos{}`. Explorer frames with nanosecond timestamps are declared
+  as `TIMESTAMP_*(9)` when the session has
+  `spark.sql.timestampNanosTypes.enabled`.
+- `SparkEx.new_session/1` starts an independent session on the same connection.
+- Operation IDs: every execution carries a client-generated ID, reported via
+  the `:on_operation_id` action option, `SparkEx.Error.Remote`'s
+  `:operation_id` and `DataFrame.last_operation_id/1`.
+- Reattachable executions with a `:timeout` above 10 minutes (or infinite) cap
+  each stream segment at 10 minutes and resume with `ReattachExecute` when the
+  cap fires, bounded by the `:reattach` retry policy, instead of waiting forever
+  on a dead connection (`config :spark_ex, reattach_segment_timeout_ms: ...`).
+
+### Fixed
+
+- `from_protobuf` / `to_protobuf` send `:binary_descriptor_set` (and the content
+  of `:desc_file_path`) as a BINARY literal. A descriptor that happened to be
+  valid UTF-8 was sent as a string, which Spark interprets as a descriptor file
+  path on the server.
+- `create_dataframe/3` truncates nanosecond Explorer timestamps to microseconds
+  when it declares the column as `TIMESTAMP` / `TIMESTAMP_NTZ`; Spark 4.3 rejects
+  a nanosecond Arrow column for a microsecond type.
+
+### Changed
+
+- Non-reattachable executions now send a client-generated operation ID (a fresh
+  one per retry attempt); previously the server assigned it.
+- The function parity inventory is pinned to PySpark 4.3.
+
 ## [0.2.0] - 2026-10-18
 
 ### Dependencies

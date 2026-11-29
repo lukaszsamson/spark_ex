@@ -168,9 +168,18 @@ defmodule SparkEx.FunctionsTest do
 
       assert %Column{
                expr:
-                 {:fn, "to_protobuf", [{:col, "payload"}, {:lit, "Message"}, {:lit, <<1, 2, 3>>}],
-                  false}
+                 {:fn, "to_protobuf",
+                  [{:col, "payload"}, {:lit, "Message"}, {:lit, {:binary, <<1, 2, 3>>}}], false}
              } = result
+    end
+
+    test "descriptor sets are sent as BINARY literals even when they are valid UTF-8" do
+      # A string literal in this position is a descriptor *file path* for Spark.
+      assert %Column{expr: {:fn, "from_protobuf", [_, _, {:lit, {:binary, "ascii"}}], false}} =
+               Functions.from_protobuf("payload", "Message", binary_descriptor_set: "ascii")
+
+      assert %Column{expr: {:fn, "to_protobuf", [_, _, {:lit, {:binary, "ascii"}}], false}} =
+               Functions.to_protobuf("payload", "Message", binary_descriptor_set: "ascii")
     end
   end
 

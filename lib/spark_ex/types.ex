@@ -46,6 +46,8 @@ defmodule SparkEx.Types do
           | {:time, non_neg_integer()}
           | :timestamp
           | :timestamp_ntz
+          | {:timestamp_ltz, 7..9}
+          | {:timestamp_ntz, 7..9}
           | :day_time_interval
           | {:day_time_interval, non_neg_integer(), non_neg_integer()}
           | :year_month_interval
@@ -272,6 +274,8 @@ defmodule SparkEx.Types do
   defp type_to_ddl({:time, precision}) when is_integer(precision), do: "TIME(#{precision})"
   defp type_to_ddl(:timestamp), do: "TIMESTAMP"
   defp type_to_ddl(:timestamp_ntz), do: "TIMESTAMP_NTZ"
+  defp type_to_ddl({:timestamp_ltz, p}) when p in 7..9, do: "TIMESTAMP_LTZ(#{p})"
+  defp type_to_ddl({:timestamp_ntz, p}) when p in 7..9, do: "TIMESTAMP_NTZ(#{p})"
   defp type_to_ddl(:day_time_interval), do: "INTERVAL DAY TO SECOND"
 
   defp type_to_ddl({:day_time_interval, start_field, end_field}) do
@@ -417,6 +421,8 @@ defmodule SparkEx.Types do
   defp type_to_json({:time, precision}) when is_integer(precision), do: "time(#{precision})"
   defp type_to_json(:timestamp), do: "timestamp"
   defp type_to_json(:timestamp_ntz), do: "timestamp_ntz"
+  defp type_to_json({:timestamp_ltz, p}) when p in 7..9, do: "timestamp_ltz(#{p})"
+  defp type_to_json({:timestamp_ntz, p}) when p in 7..9, do: "timestamp_ntz(#{p})"
   defp type_to_json(:day_time_interval), do: "interval day to second"
 
   defp type_to_json({:day_time_interval, start_field, end_field}) do
@@ -525,6 +531,14 @@ defmodule SparkEx.Types do
   defp proto_kind_to_json(:char, value), do: "char(#{value.length})"
   defp proto_kind_to_json(:var_char, value), do: "varchar(#{value.length})"
   defp proto_kind_to_json(:time, value), do: time_proto_to_json(value)
+
+  # Nanosecond-capable timestamps (Spark 4.3): unset precision defaults to 9.
+  defp proto_kind_to_json(:timestamp_ltz_nanos, value),
+    do: "timestamp_ltz(#{value.precision || 9})"
+
+  defp proto_kind_to_json(:timestamp_ntz_nanos, value),
+    do: "timestamp_ntz(#{value.precision || 9})"
+
   # Unset precision/scale fall back to Spark's DecimalType defaults (10, 0),
   # matching TypeMapper's DDL rendering (T-27).
   defp proto_kind_to_json(:decimal, value) do
@@ -780,6 +794,18 @@ defmodule SparkEx.Types do
     %Spark.Connect.DataType{kind: {:timestamp_ntz, %Spark.Connect.DataType.TimestampNTZ{}}}
   end
 
+  defp type_to_proto({:timestamp_ltz, p}) when p in 7..9 do
+    %Spark.Connect.DataType{
+      kind: {:timestamp_ltz_nanos, %Spark.Connect.DataType.TimestampLTZNanos{precision: p}}
+    }
+  end
+
+  defp type_to_proto({:timestamp_ntz, p}) when p in 7..9 do
+    %Spark.Connect.DataType{
+      kind: {:timestamp_ntz_nanos, %Spark.Connect.DataType.TimestampNTZNanos{precision: p}}
+    }
+  end
+
   defp type_to_proto(:day_time_interval) do
     %Spark.Connect.DataType{
       kind: {:day_time_interval, %Spark.Connect.DataType.DayTimeInterval{}}
@@ -952,10 +978,34 @@ defmodule SparkEx.Types do
   defp parse_trimmed_ddl("TIME"), do: {:ok, type_to_proto(:time)}
   defp parse_trimmed_ddl("TIMESTAMP"), do: {:ok, type_to_proto(:timestamp)}
   defp parse_trimmed_ddl("TIMESTAMP_NTZ"), do: {:ok, type_to_proto(:timestamp_ntz)}
+  defp parse_trimmed_ddl("TIMESTAMP_LTZ"), do: {:ok, type_to_proto(:timestamp)}
   defp parse_trimmed_ddl("VARIANT"), do: {:ok, type_to_proto(:variant)}
   defp parse_trimmed_ddl("GEOMETRY"), do: {:ok, type_to_proto(:geometry)}
   defp parse_trimmed_ddl("GEOGRAPHY"), do: {:ok, type_to_proto(:geography)}
-  defp parse_trimmed_ddl(trimmed), do: parse_decimal_ddl(trimmed)
+
+  defp parse_trimmed_ddl(trimmed) do
+    case parse_precision_ddl(trimmed) do
+      nil -> parse_decimal_ddl(trimmed)
+      result -> result
+    end
+  end
+
+  # TIME(p) and the Spark 4.3 nanosecond timestamps TIMESTAMP_LTZ(p) /
+  # TIMESTAMP_NTZ(p). Out-of-range precisions, and TIMESTAMP(p) (whose meaning
+  # depends on the server's `spark.sql.timestampType`), return :error so the
+  # server's parser decides.
+  defp parse_precision_ddl(ddl) do
+    case Regex.run(~r/^(TIME|TIMESTAMP_LTZ|TIMESTAMP_NTZ)\s*\(\s*(\d{1,2})\s*\)$/, ddl) do
+      [_, "TIME", p] -> precision_type(String.to_integer(p), 0..9, &{:time, &1})
+      [_, "TIMESTAMP_LTZ", p] -> precision_type(String.to_integer(p), 7..9, &{:timestamp_ltz, &1})
+      [_, "TIMESTAMP_NTZ", p] -> precision_type(String.to_integer(p), 7..9, &{:timestamp_ntz, &1})
+      _ -> nil
+    end
+  end
+
+  defp precision_type(p, range, build) do
+    if p in range, do: {:ok, type_to_proto(build.(p))}, else: :error
+  end
 
   defp parse_decimal_ddl("DECIMAL"), do: {:ok, type_to_proto({:decimal, 10, 0})}
   defp parse_decimal_ddl("NUMERIC"), do: {:ok, type_to_proto({:decimal, 10, 0})}

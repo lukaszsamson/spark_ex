@@ -40,6 +40,7 @@ defmodule SparkEx.Connect.Client do
 
   # gRPC status codes considered transient (eligible for retry)
   @status_unavailable 14
+  @status_deadline_exceeded 4
   @status_internal 13
   @status_not_found 5
 
@@ -486,7 +487,7 @@ defmodule SparkEx.Connect.Client do
   def execute_plan(session, plan, opts \\ []) do
     tags = Keyword.get(opts, :tags, [])
     reattachable = Keyword.get(opts, :reattachable, true)
-    operation_id = if reattachable, do: generate_operation_id(), else: nil
+    operation_id = generate_operation_id()
 
     with :ok <- validate_tags(tags) do
       run_execute_plan(
@@ -515,7 +516,7 @@ defmodule SparkEx.Connect.Client do
   def execute_plan_explorer(session, plan, opts \\ []) do
     tags = Keyword.get(opts, :tags, [])
     reattachable = Keyword.get(opts, :reattachable, true)
-    operation_id = if reattachable, do: generate_operation_id(), else: nil
+    operation_id = generate_operation_id()
 
     with :ok <- validate_tags(tags) do
       run_execute_plan(
@@ -539,7 +540,7 @@ defmodule SparkEx.Connect.Client do
   def execute_plan_arrow(session, plan, opts \\ []) do
     tags = Keyword.get(opts, :tags, [])
     reattachable = Keyword.get(opts, :reattachable, true)
-    operation_id = if reattachable, do: generate_operation_id(), else: nil
+    operation_id = generate_operation_id()
 
     with :ok <- validate_tags(tags) do
       run_execute_plan(
@@ -580,11 +581,37 @@ defmodule SparkEx.Connect.Client do
 
     rpc_telemetry_span(metadata, fn ->
       if reattachable do
-        execute_reattachable(session, request, operation_id, timeout, opts, decode_fn)
+        notify_operation_id(opts, operation_id)
+
+        session
+        |> execute_reattachable(request, operation_id, timeout, opts, decode_fn)
+        |> attach_operation_id(operation_id)
       else
         execute_plan_non_reattachable(session, request, timeout, opts, decode_fn)
       end
     end)
+  end
+
+  # Spark 4.3 clients always send a client-generated operation ID and report
+  # it with the outcome, so a caller can attribute a result or a failure to
+  # the server-side operation (UI, logs, `interrupt_operation/2`).
+  defp attach_operation_id({:ok, %{} = result}, operation_id) when not is_struct(result),
+    do: {:ok, Map.put(result, :operation_id, operation_id)}
+
+  defp attach_operation_id({:error, %SparkEx.Error.Remote{} = error}, operation_id),
+    do: {:error, %{error | operation_id: operation_id}}
+
+  defp attach_operation_id(other, _operation_id), do: other
+
+  # `:on_operation_id` is called with the ID before the RPC is issued, so the
+  # caller learns it while the operation is still running.
+  defp notify_operation_id(opts, operation_id) do
+    case Keyword.get(opts, :on_operation_id) do
+      fun when is_function(fun, 1) -> fun.(operation_id)
+      _ -> :ok
+    end
+
+    :ok
   end
 
   @doc """
@@ -1537,7 +1564,49 @@ defmodule SparkEx.Connect.Client do
 
   # --- Reattachable execution helpers ---
 
+  # Upper bound on how long one stream segment of a reattachable execution may
+  # stay silent before the client assumes the connection is dead and reattaches
+  # (PySpark 4.3 `RpcDeadlines.reattachable_execute_plan` / `reattach_execute`,
+  # 10 min). The server completes every segment after
+  # `spark.connect.execute.reattachable.senderMaxStreamDuration` (2 min), so a
+  # healthy stream never stays quiet that long.
+  @default_reattach_segment_timeout_ms 10 * 60 * 1000
+
+  # Splits the caller's `:timeout` into the per-segment gRPC timeout and a flag
+  # telling whether a DEADLINE_EXCEEDED on a segment is recoverable.
+  #
+  # A caller timeout at or below the cap keeps its documented meaning: the
+  # operation fails with DEADLINE_EXCEEDED when the server stays silent that
+  # long. A longer or infinite timeout no longer means "wait forever on a dead
+  # connection": each segment is bounded by the cap and, when it fires, the
+  # still-running server-side operation is resumed with ReattachExecute,
+  # charged to the reattach retry budget.
+  @doc false
+  @spec reattach_segment_timeout(:infinity | non_neg_integer(), keyword()) ::
+          {:infinity | non_neg_integer(), boolean()}
+  def reattach_segment_timeout(timeout, opts \\ []) do
+    cap =
+      Keyword.get_lazy(opts, :reattach_segment_timeout, fn ->
+        Application.get_env(
+          :spark_ex,
+          :reattach_segment_timeout_ms,
+          @default_reattach_segment_timeout_ms
+        )
+      end)
+
+    case normalize_grpc_timeout(cap) do
+      :infinity -> {timeout, false}
+      cap when timeout == :infinity or timeout > cap -> {cap, true}
+      _cap -> {timeout, false}
+    end
+  end
+
+  defp deadline_exceeded?(%GRPC.RPCError{status: @status_deadline_exceeded}), do: true
+  defp deadline_exceeded?(%SparkEx.Error.Remote{grpc_status: @status_deadline_exceeded}), do: true
+  defp deadline_exceeded?(_other), do: false
+
   defp execute_reattachable(session, request, operation_id, timeout, opts, decode_fn) do
+    {timeout, deadline_reattach?} = reattach_segment_timeout(timeout, opts)
     policy_type = Keyword.get(opts, :reattach_policy, :reattach)
     policy = RetryPolicyRegistry.policy_for(session, policy_type)
 
@@ -1589,7 +1658,7 @@ defmodule SparkEx.Connect.Client do
           # terminal error we hand back to the caller.
           remote = Errors.decode_grpc_error(grpc_error)
 
-          if retryable_error?(remote),
+          if retryable_error?(remote) or (deadline_reattach? and deadline_exceeded?(grpc_error)),
             do: {:ok, [{:error, grpc_error}]},
             else: {:error, Errors.enrich(remote, session)}
 
@@ -1611,6 +1680,7 @@ defmodule SparkEx.Connect.Client do
           release_execute_fun: release_execute_fun,
           operation_id: operation_id,
           timeout: timeout,
+          deadline_reattach?: deadline_reattach?,
           policy: policy,
           release_execute_timeout: release_execute_timeout,
           # Per-stream atomic counter that bounds the number of concurrent
@@ -1736,7 +1806,10 @@ defmodule SparkEx.Connect.Client do
   defp handle_inner_error(state, %GRPC.RPCError{} = grpc_error) do
     remote = Errors.decode_grpc_error(grpc_error)
 
-    if retryable_error?(remote) do
+    # A segment that hit the client-side cap (not the caller's own timeout) is
+    # recoverable: the operation is still running on the server.
+    if retryable_error?(remote) or
+         (Map.get(state.ctx, :deadline_reattach?, false) and deadline_exceeded?(grpc_error)) do
       # No pre-reattach release: reattach replays from last_response_id;
       # releasing first would tell the server to drop the very buffer the
       # reattach is about to read. PySpark only releases on consumed
@@ -1908,7 +1981,22 @@ defmodule SparkEx.Connect.Client do
         handle_invalid_handle(state, remote, session, operation_id, next_attempt, ctx)
 
       {:error, _} = err ->
-        {[err], %{state | result_complete?: true}}
+        # The reattach handshake itself hit the segment cap: keep trying while
+        # the retry budget lasts instead of failing an operation that is still
+        # running on the server.
+        if Map.get(ctx, :deadline_reattach?, false) and deadline_exceeded?(elem(err, 1)) do
+          # Always charged (even after a graceful EOF, which is otherwise
+          # free) so a dead connection cannot reattach forever.
+          deadline =
+            GRPC.RPCError.exception(@status_deadline_exceeded, "reattach segment deadline")
+
+          perform_reattach(
+            %{state | attempt: attempt + 1, empty_eof_streak: 0},
+            {:transient_error, deadline}
+          )
+        else
+          {[err], %{state | result_complete?: true}}
+        end
     end
   end
 
@@ -1983,7 +2071,8 @@ defmodule SparkEx.Connect.Client do
       {:error, %GRPC.RPCError{} = grpc_error} ->
         remote = Errors.decode_grpc_error(grpc_error)
 
-        if retryable_error?(remote) do
+        if retryable_error?(remote) or
+             (Map.get(ctx, :deadline_reattach?, false) and deadline_exceeded?(grpc_error)) do
           # Same reasoning as the initial handshake (T-08): the re-issued plan
           # may have been registered before the transport failed, so route the
           # error through the state machine (reattach first) rather than
@@ -2632,11 +2721,22 @@ defmodule SparkEx.Connect.Client do
     # and dispatch_unary_rpc/4). Without it RetryPolicyRegistry.policy_for(nil, ...)
     # would ignore session.retry_policies (FABLE-37). Caller-supplied :session in
     # opts wins via Keyword.put_new.
+    #
+    # Each attempt carries a fresh operation ID: the server may already have
+    # registered the previous one, and re-sending it would be answered with
+    # INVALID_HANDLE.OPERATION_ALREADY_EXISTS instead of a new execution.
     retry_with_backoff(
       fn ->
-        with {:ok, stream} <- stub_execute_plan(session, request, timeout) do
-          decode_fn.(stream)
-        end
+        operation_id = generate_operation_id()
+        notify_operation_id(opts, operation_id)
+        request = %{request | operation_id: operation_id}
+
+        attach_operation_id(
+          with {:ok, stream} <- stub_execute_plan(session, request, timeout) do
+            decode_fn.(stream)
+          end,
+          operation_id
+        )
       end,
       Keyword.put_new(opts, :session, session)
     )
@@ -2718,7 +2818,9 @@ defmodule SparkEx.Connect.Client do
   #   * Any error whose status details carry a RetryInfo message, even when its
   #     retry_delay is unset (retries.py:367-369). Presence is tracked via
   #     has_retry_info; retry_delay_ms may be nil for such errors.
-  # Explicitly does NOT retry DEADLINE_EXCEEDED — Spark client treats it as terminal.
+  # DEADLINE_EXCEEDED is not retried here: unary RPCs treat it as terminal. The
+  # reattachable execute path handles it itself (see reattach_segment_timeout/2),
+  # reattaching only when the client-side segment cap fired.
   @doc false
   @spec retryable_error?(SparkEx.Error.Remote.t()) :: boolean()
   def retryable_error?(%SparkEx.Error.Remote{} = error) do

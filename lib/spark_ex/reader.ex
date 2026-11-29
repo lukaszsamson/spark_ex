@@ -72,8 +72,8 @@ defmodule SparkEx.Reader do
   end
 
   @doc """
-  Sets a single option on a reader builder. A `nil` value removes the
-  key (mirroring PySpark's `option(k, None)` behaviour).
+  Sets a single option on a reader builder. A `nil` value removes the key,
+  so `nil` is never sent to the server (the option falls back to its default).
   """
   @spec option(t(), String.t(), term()) :: t()
   def option(%__MODULE__{} = reader, key, nil) when is_binary(key) or is_atom(key) do

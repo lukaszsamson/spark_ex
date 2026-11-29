@@ -27,6 +27,7 @@ defmodule SparkEx.Session do
     preferred_arrow_chunk_size: nil,
     plan_id_counter: 0,
     last_execution_metrics: %{},
+    last_operation_id: nil,
     tags: [],
     released: false,
     closed: false,
@@ -59,8 +60,14 @@ defmodule SparkEx.Session do
     chunk_size_rows: 10_000,
     chunk_size_bytes: 16 * 1024 * 1024,
     batch_of_chunks_size_bytes: 1024 * 1024 * 1024,
-    size_limit: nil
+    size_limit: nil,
+    timestamp_nanos_enabled: false
   }
+
+  # Spark 4.3 preview flag for TIMESTAMP_LTZ(7..9) / TIMESTAMP_NTZ(7..9). Read
+  # with the localRelation configs so `create_dataframe/3` can keep the
+  # nanoseconds of an Explorer frame when the server supports them.
+  @timestamp_nanos_config_key "spark.sql.timestampNanosTypes.enabled"
 
   @type t :: %__MODULE__{
           channel: SparkEx.Connect.Channel.grpc_channel() | nil,
@@ -75,6 +82,7 @@ defmodule SparkEx.Session do
           plan_compression: nil | :disabled | {non_neg_integer(), atom()},
           plan_id_counter: non_neg_integer(),
           last_execution_metrics: map(),
+          last_operation_id: String.t() | nil,
           tags: [String.t()],
           released: boolean(),
           closed: boolean(),
@@ -267,6 +275,23 @@ defmodule SparkEx.Session do
   end
 
   @doc """
+  Starts a new, independent session against the same server (PySpark
+  `SparkSession.newSession`, 4.3).
+
+  Unlike `clone/2`, nothing is copied from this session: the new session has a
+  fresh session ID and starts from the server defaults (no configs, temporary
+  views or registered functions). Only the client-side connection settings
+  (endpoint, credentials, user, retry policies, Arrow chunking and plan
+  compression options) carry over. No RPC is issued; the server creates the
+  session lazily on first use, so this also works on older servers and on a
+  session that has already been stopped.
+  """
+  @spec new_session(GenServer.server()) :: {:ok, pid()} | {:error, term()}
+  def new_session(session) do
+    session_call(session, :new_session)
+  end
+
+  @doc """
   Fetches the Spark version from the connected server.
   """
   @spec spark_version(GenServer.server()) :: {:ok, String.t()} | {:error, term()}
@@ -416,6 +441,20 @@ defmodule SparkEx.Session do
   @spec last_execution_metrics(GenServer.server()) :: {:ok, map()} | {:error, term()}
   def last_execution_metrics(session) do
     session_call(session, :last_execution_metrics)
+  end
+
+  @doc """
+  Returns the operation ID of the last action executed on the session, or
+  `nil` when none ran yet.
+
+  This is session-wide state: with concurrent actions on one session it names
+  whichever finished last. Pass `on_operation_id: fun` to an action to learn
+  the ID of that specific action (before it completes), and read
+  `operation_id` on a `SparkEx.Error.Remote` for a failed one.
+  """
+  @spec last_operation_id(GenServer.server()) :: {:ok, String.t() | nil} | {:error, term()}
+  def last_operation_id(session) do
+    session_call(session, :last_operation_id)
   end
 
   @doc """
@@ -1195,6 +1234,10 @@ defmodule SparkEx.Session do
     {:reply, {:ok, state.last_execution_metrics}, state}
   end
 
+  def handle_call(:last_operation_id, _from, state) do
+    {:reply, {:ok, state.last_operation_id}, state}
+  end
+
   def handle_call({:clone_session, _new_session_id}, _from, %{released: true} = state) do
     {:reply, {:error, :session_released}, state}
   end
@@ -1244,6 +1287,22 @@ defmodule SparkEx.Session do
       {:error, _} = error ->
         reply_error(error, state)
     end
+  end
+
+  def handle_call(:new_session, _from, state) do
+    new_opts = [
+      connect_opts: Map.delete(state.connect_opts, :session_id),
+      user_id: state.user_id,
+      client_type: state.client_type,
+      session_id: UUID.generate_v4(),
+      allow_arrow_batch_chunking: state.allow_arrow_batch_chunking,
+      preferred_arrow_chunk_size: state.preferred_arrow_chunk_size,
+      retry_policies: state.retry_policies,
+      plan_compression: state.plan_compression_enabled,
+      release_drain_timeout_ms: state.release_drain_timeout_ms
+    ]
+
+    {:reply, __MODULE__.start_link(new_opts), state}
   end
 
   def handle_call(:next_plan_id, _from, %{released: true} = state) do
@@ -1465,7 +1524,8 @@ defmodule SparkEx.Session do
           case Client.execute_plan_explorer(state, proto_plan, decoder_opts) do
             {:ok, result} ->
               state = maybe_update_server_session(state, result.server_side_session_id)
-              state = %{state | last_execution_metrics: result.execution_metrics}
+
+              state = put_execution_info(state, result)
 
               SparkEx.Observation.store_observed_metrics(
                 result.observed_metrics,
@@ -1495,7 +1555,8 @@ defmodule SparkEx.Session do
           case Client.execute_plan_arrow(state, proto_plan, opts) do
             {:ok, result} ->
               state = maybe_update_server_session(state, result.server_side_session_id)
-              state = %{state | last_execution_metrics: result.execution_metrics}
+
+              state = put_execution_info(state, result)
 
               SparkEx.Observation.store_observed_metrics(
                 result.observed_metrics,
@@ -1890,7 +1951,9 @@ defmodule SparkEx.Session do
   end
 
   def handle_call({:create_dataframe, data, opts}, from, state) do
-    case safe_prepare_local_data(data, Keyword.put(opts, :defer_arrow_encoding, true)) do
+    {prepare_opts, state} = put_timestamp_nanos_opt(data, opts, state)
+
+    case safe_prepare_local_data(data, Keyword.put(prepare_opts, :defer_arrow_encoding, true)) do
       # Positional rows whose requested column names repeat were built under
       # unique internal names; restore the requested names with a final
       # `toDF` projection (PySpark: `_dedup_names` + `toDF(*names)`).
@@ -1930,7 +1993,8 @@ defmodule SparkEx.Session do
           case Client.execute_plan(state, proto_plan, opts) do
             {:ok, result} ->
               state = maybe_update_server_session(state, result.server_side_session_id)
-              state = %{state | last_execution_metrics: result.execution_metrics}
+
+              state = put_execution_info(state, result)
 
               SparkEx.Observation.store_observed_metrics(
                 result.observed_metrics,
@@ -1960,7 +2024,8 @@ defmodule SparkEx.Session do
           case Client.execute_plan(state, proto_plan, opts) do
             {:ok, result} ->
               state = maybe_update_server_session(state, result.server_side_session_id)
-              state = %{state | last_execution_metrics: result.execution_metrics}
+
+              state = put_execution_info(state, result)
 
               SparkEx.Observation.store_observed_metrics(
                 result.observed_metrics,
@@ -2017,7 +2082,9 @@ defmodule SparkEx.Session do
 
   defp reply_execute_show_result(result, state) do
     state = maybe_update_server_session(state, result.server_side_session_id)
-    state = %{state | last_execution_metrics: result.execution_metrics}
+
+    state = put_execution_info(state, result)
+
     SparkEx.Observation.store_observed_metrics(result.observed_metrics, state.session_id)
 
     case extract_show_string(result.rows) do
@@ -2083,7 +2150,8 @@ defmodule SparkEx.Session do
   # `{:unique_columns, proto_plan}` when the retry renamed duplicate columns,
   # or nil to fall back to the response schema.
   defp reply_collect_result(result, state, opts, schema_source) do
-    state = %{state | last_execution_metrics: result.execution_metrics}
+    state = put_execution_info(state, result)
+
     SparkEx.Observation.store_observed_metrics(result.observed_metrics, state.session_id)
 
     rows =
@@ -2145,7 +2213,9 @@ defmodule SparkEx.Session do
 
   defp reply_execute_count_result(result, state) do
     state = maybe_update_server_session(state, result.server_side_session_id)
-    state = %{state | last_execution_metrics: result.execution_metrics}
+
+    state = put_execution_info(state, result)
+
     SparkEx.Observation.store_observed_metrics(result.observed_metrics, state.session_id)
 
     case extract_count(result.rows) do
@@ -4304,6 +4374,75 @@ defmodule SparkEx.Session do
   # arities or heterogeneous inferred column types) returns {:error, ...}
   # rather than raising inside the GenServer and tearing the session down.
   # Mirrors the safe_encode/2 rescue convention used elsewhere in this module.
+  # An Explorer frame with nanosecond timestamps and no explicit schema keeps
+  # its nanoseconds only when the server has the Spark 4.3 nanos timestamp
+  # types enabled; otherwise the columns are declared as the microsecond
+  # TIMESTAMP / TIMESTAMP_NTZ, as before.
+  defp put_timestamp_nanos_opt(data, opts, state) when is_struct(data, Explorer.DataFrame) do
+    if is_nil(Keyword.get(opts, :schema)) and explorer_has_nanos_timestamps?(data) do
+      {configs, state} = ensure_local_relation_configs(state, opts)
+      {Keyword.put(opts, :timestamp_nanos, configs.timestamp_nanos_enabled), state}
+    else
+      {opts, state}
+    end
+  end
+
+  defp put_timestamp_nanos_opt(_data, opts, state), do: {opts, state}
+
+  defp explorer_has_nanos_timestamps?(explorer_df) do
+    explorer_df
+    |> Explorer.DataFrame.dtypes()
+    |> Enum.any?(fn {_name, dtype} -> nanos_timestamp_dtype?(dtype) end)
+  end
+
+  # Without an explicit schema, nanosecond timestamp columns are declared as the
+  # microsecond TIMESTAMP / TIMESTAMP_NTZ unless the nanos types are enabled.
+  # Spark 4.3 reads an Arrow Timestamp(NANOSECOND) column as TIMESTAMP_*(9) and
+  # refuses to reconcile it with a microsecond declaration, so the payload is
+  # truncated here to match what is declared.
+  defp downcast_nanos_timestamps(explorer_df, nil, opts) do
+    if Keyword.get(opts, :timestamp_nanos, false) do
+      explorer_df
+    else
+      # Columns built from `%SparkEx.Nanos{}` rows are declared with their own
+      # nanosecond type and keep their payload.
+      declared_nanos = Keyword.get(opts, :nanos_column_types, %{})
+
+      explorer_df
+      |> Explorer.DataFrame.dtypes()
+      |> Enum.reject(fn {name, _dtype} -> is_map_key(declared_nanos, name) end)
+      |> Enum.reduce(explorer_df, fn {name, dtype}, df ->
+        case micros_timestamp_dtype(dtype) do
+          ^dtype -> df
+          micros -> Explorer.DataFrame.put(df, name, Explorer.Series.cast(df[name], micros))
+        end
+      end)
+    end
+  end
+
+  defp downcast_nanos_timestamps(explorer_df, _schema, _opts), do: explorer_df
+
+  defp micros_timestamp_dtype({:datetime, :nanosecond, tz}), do: {:datetime, :microsecond, tz}
+  defp micros_timestamp_dtype({:naive_datetime, :nanosecond}), do: {:naive_datetime, :microsecond}
+  defp micros_timestamp_dtype({:list, element}), do: {:list, micros_timestamp_dtype(element)}
+  defp micros_timestamp_dtype(dtype), do: dtype
+
+  defp nanos_timestamp_dtype?({:datetime, :nanosecond, _tz}), do: true
+  defp nanos_timestamp_dtype?({:naive_datetime, :nanosecond}), do: true
+  defp nanos_timestamp_dtype?({:list, element}), do: nanos_timestamp_dtype?(element)
+  defp nanos_timestamp_dtype?(_dtype), do: false
+
+  # Records what the last action reported: its execution metrics and, when the
+  # client attached one, the operation ID.
+  defp put_execution_info(state, result) do
+    state = %{state | last_execution_metrics: result.execution_metrics}
+
+    case result do
+      %{operation_id: id} when is_binary(id) -> %{state | last_operation_id: id}
+      _ -> state
+    end
+  end
+
   defp safe_prepare_local_data(data, opts) do
     prepare_local_data(data, opts)
   rescue
@@ -4394,6 +4533,8 @@ defmodule SparkEx.Session do
     with {:ok, normalized_schema} <- normalize_create_dataframe_schema(opts),
          :ok <- validate_non_null_constraints(data, Keyword.get(opts, :schema)),
          {:ok, data, schema} <- apply_schema_to_explorer(data, normalized_schema) do
+      data = downcast_nanos_timestamps(data, schema, opts)
+
       # Metadata-bearing struct schemas keep their JSON form on the Arrow
       # path so field metadata round-trips into the local relation (mirrors
       # prepare_list_data_with_json_schema); the SQL-JSON complex-dtype
@@ -4408,7 +4549,7 @@ defmodule SparkEx.Session do
             {relax_json_schema_nullability(json), ddl}
 
           nil ->
-            ddl = explorer_to_ddl(data)
+            ddl = explorer_to_ddl(data, opts)
             {ddl, ddl}
 
           ddl when is_binary(ddl) ->
@@ -5188,8 +5329,12 @@ defmodule SparkEx.Session do
 
         :ok ->
           with :ok <- validate_inferred_decimals(data),
+               :ok <- validate_nanos_columns(data),
                {:ok, explorer_df} <- safe_list_of_maps_to_explorer(data, column_order) do
-            prepare_local_data(widen_inferred_decimal_columns(explorer_df), opts)
+            prepare_local_data(
+              widen_inferred_decimal_columns(explorer_df),
+              put_nanos_column_types(opts, data)
+            )
           else
             {:error, {:invalid_data, _}} = error ->
               error
@@ -5362,8 +5507,103 @@ defmodule SparkEx.Session do
         {key, values}
       end)
 
-    Explorer.DataFrame.new(columns)
+    nanos_dtypes =
+      for {key, values} <- columns,
+          {kind, _precision} <- [nanos_column_kind(values)],
+          into: %{} do
+        {key, nanos_explorer_dtype(kind)}
+      end
+
+    if map_size(nanos_dtypes) == 0 do
+      Explorer.DataFrame.new(columns)
+    else
+      nanos_columns_to_explorer(columns, nanos_dtypes)
+    end
   end
+
+  # `%SparkEx.Nanos{}` values have no Explorer representation as structs; such
+  # a column is built from integer nanoseconds and cast to the matching
+  # nanosecond dtype so the Arrow payload keeps every digit.
+  defp nanos_columns_to_explorer(columns, nanos_dtypes) do
+    integer_columns =
+      Enum.map(columns, fn {key, values} ->
+        if is_map_key(nanos_dtypes, key) do
+          {key, Enum.map(values, fn value -> value && SparkEx.Nanos.to_integer(value) end)}
+        else
+          {key, values}
+        end
+      end)
+
+    Enum.reduce(nanos_dtypes, Explorer.DataFrame.new(integer_columns), fn {key, dtype}, df ->
+      series = df |> Explorer.DataFrame.pull(key) |> Explorer.Series.cast({:s, 64})
+      Explorer.DataFrame.put(df, key, Explorer.Series.cast(series, dtype))
+    end)
+  end
+
+  defp nanos_explorer_dtype(:time), do: :time
+  defp nanos_explorer_dtype(:timestamp_ntz), do: {:naive_datetime, :nanosecond}
+  defp nanos_explorer_dtype(:timestamp_ltz), do: {:datetime, :nanosecond, "Etc/UTC"}
+
+  # `{kind, max_precision}` when all non-nil values are Nanos of one kind, nil
+  # otherwise (no Nanos value at all, or a mix — see validate_nanos_columns/1).
+  defp nanos_column_kind(values) do
+    non_nil = Enum.reject(values, &is_nil/1)
+
+    with true <- non_nil != [] and Enum.all?(non_nil, &is_struct(&1, SparkEx.Nanos)),
+         [kind] <- non_nil |> Enum.map(&SparkEx.Nanos.kind/1) |> Enum.uniq() do
+      {kind, non_nil |> Enum.map(& &1.precision) |> Enum.max()}
+    else
+      _ -> nil
+    end
+  end
+
+  # A column must hold Nanos values of a single kind or none at all: mixing
+  # them with plain Elixir temporals would silently pick one precision.
+  defp validate_nanos_columns([first | _] = rows) when is_map(first) do
+    rows
+    |> Enum.flat_map(&Map.keys/1)
+    |> Enum.uniq()
+    |> Enum.find(fn key ->
+      values = Enum.map(rows, &Map.get(&1, key))
+      Enum.any?(values, &is_struct(&1, SparkEx.Nanos)) and is_nil(nanos_column_kind(values))
+    end)
+    |> case do
+      nil ->
+        :ok
+
+      key ->
+        {:error,
+         {:invalid_data,
+          "column #{inspect(key)} mixes SparkEx.Nanos values with other values or kinds"}}
+    end
+  end
+
+  defp validate_nanos_columns(_rows), do: :ok
+
+  # Declares inferred Nanos columns with their own precision: the Explorer
+  # dtype alone would map to TIME / TIMESTAMP (microseconds) and the server
+  # would truncate the payload.
+  defp put_nanos_column_types(opts, [first | _] = rows) when is_map(first) do
+    types =
+      rows
+      |> Enum.flat_map(&Map.keys/1)
+      |> Enum.uniq()
+      |> Enum.flat_map(fn key ->
+        case nanos_column_kind(Enum.map(rows, &Map.get(&1, key))) do
+          {kind, precision} -> [{to_string(key), nanos_ddl(kind, precision)}]
+          nil -> []
+        end
+      end)
+      |> Map.new()
+
+    if map_size(types) == 0, do: opts, else: Keyword.put(opts, :nanos_column_types, types)
+  end
+
+  defp put_nanos_column_types(opts, _rows), do: opts
+
+  defp nanos_ddl(:time, precision), do: "TIME(#{precision})"
+  defp nanos_ddl(:timestamp_ntz, precision), do: "TIMESTAMP_NTZ(#{precision})"
+  defp nanos_ddl(:timestamp_ltz, precision), do: "TIMESTAMP_LTZ(#{precision})"
 
   # Normalises map rows for the JSON local-data path. `fields` is the
   # `[{name, type_tree}]` list from parse_schema_field_types/1; values whose
@@ -5873,6 +6113,10 @@ defmodule SparkEx.Session do
   defp infer_single_type(%DateTime{}), do: :timestamp
   defp infer_single_type(%NaiveDateTime{}), do: :timestamp_ntz
   defp infer_single_type(%Time{}), do: :time
+
+  defp infer_single_type(%SparkEx.Nanos{precision: precision} = nanos),
+    do: {:nanos, SparkEx.Nanos.kind(nanos), precision}
+
   defp infer_single_type({:binary, v}) when is_binary(v), do: :binary
   defp infer_single_type(v) when is_binary(v), do: :string
 
@@ -5946,6 +6190,7 @@ defmodule SparkEx.Session do
   defp type_to_inferred_ddl(:timestamp), do: "TIMESTAMP"
   defp type_to_inferred_ddl(:timestamp_ntz), do: "TIMESTAMP_NTZ"
   defp type_to_inferred_ddl(:time), do: "TIME"
+  defp type_to_inferred_ddl({:nanos, kind, precision}), do: nanos_ddl(kind, precision)
   defp type_to_inferred_ddl(:string), do: "STRING"
   defp type_to_inferred_ddl(:binary), do: "BINARY"
 
@@ -5979,6 +6224,7 @@ defmodule SparkEx.Session do
   defp normalize_json_value(%Time{} = v), do: Time.to_iso8601(v)
   defp normalize_json_value(%DateTime{} = v), do: DateTime.to_iso8601(v)
   defp normalize_json_value(%NaiveDateTime{} = v), do: NaiveDateTime.to_iso8601(v)
+  defp normalize_json_value(%SparkEx.Nanos{} = v), do: SparkEx.Nanos.to_iso8601(v)
 
   # {:binary, data} is the tagged-tuple form used by callers who want binary
   # values to survive the JSON-relation path. Encode as base64 to match the
@@ -5995,7 +6241,7 @@ defmodule SparkEx.Session do
 
   defp normalize_json_value(value), do: value
 
-  defp explorer_to_ddl(explorer_df) do
+  defp explorer_to_ddl(explorer_df, opts \\ []) do
     dtypes = Explorer.DataFrame.dtypes(explorer_df)
 
     ordered_dtypes =
@@ -6003,7 +6249,10 @@ defmodule SparkEx.Session do
       |> Explorer.DataFrame.names()
       |> Enum.map(fn name -> {name, Map.fetch!(dtypes, name)} end)
 
-    TypeMapper.explorer_schema_to_ddl(ordered_dtypes)
+    TypeMapper.explorer_schema_to_ddl(ordered_dtypes,
+      timestamp_nanos: Keyword.get(opts, :timestamp_nanos, false),
+      overrides: Keyword.get(opts, :nanos_column_types, %{})
+    )
   end
 
   # Explorer frames with complex dtypes take the JSON path; the rows go
@@ -6276,7 +6525,9 @@ defmodule SparkEx.Session do
   # can issue the Config RPC.
   defp fetch_local_relation_configs(%{channel: channel, session_id: id} = state)
        when not is_nil(channel) and is_binary(id) do
-    keys = Enum.map(@local_relation_config_keys, fn {key, _atom} -> key end)
+    keys =
+      Enum.map(@local_relation_config_keys, fn {key, _atom} -> key end) ++
+        [@timestamp_nanos_config_key]
 
     # Bounded timeout: this runs inside the Session GenServer on the first
     # create_dataframe of a session. Failures are retried after the bounded
@@ -6327,6 +6578,19 @@ defmodule SparkEx.Session do
             acc
         end
       end)
+
+    parsed =
+      case List.keyfind(pairs, @timestamp_nanos_config_key, 0) do
+        {_key, value} when is_binary(value) ->
+          Map.put(
+            parsed,
+            :timestamp_nanos_enabled,
+            String.downcase(String.trim(value)) == "true"
+          )
+
+        _ ->
+          parsed
+      end
 
     # `localRelationCacheThreshold` exists since Spark 3.5, but the chunked
     # cached relation the cache path emits is 4.1+. Only a server that also

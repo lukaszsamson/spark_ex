@@ -1,11 +1,11 @@
 defmodule SparkEx.Unit.FunctionParityTest do
   @moduledoc """
-  Compares SparkEx function registry against the pinned PySpark 4.2 inventory
+  Compares SparkEx function registry against the pinned PySpark 4.3 inventory
   to detect missing functions (drift prevention).
   """
   use ExUnit.Case, async: true
 
-  @pyspark_inventory Path.expand("../fixtures/pyspark_4_2_functions.txt", __DIR__)
+  @pyspark_inventory Path.expand("../fixtures/pyspark_4_3_functions.txt", __DIR__)
 
   # Functions that we intentionally exclude from parity checking.
   # Each has a documented reason.
@@ -237,6 +237,18 @@ defmodule SparkEx.Unit.FunctionParityTest do
         "to_variant_object",
         "schema_of_variant",
         "schema_of_variant_agg",
+        # Spark 4.3 additions and widened signatures implemented by hand
+        "instr",
+        "regexp_replace",
+        "counter_diff",
+        "variant_delete",
+        "variant_insert",
+        "try_variant_insert",
+        "variant_set",
+        "try_variant_set",
+        "variant_array_append",
+        "try_variant_array_append",
+        "variant_strip_nulls",
         # Hand-written in Functions module to accept column-name strings or numeric literals
         "bit_get",
         "getbit",

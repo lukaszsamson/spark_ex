@@ -127,8 +127,19 @@ defmodule SparkEx.Unit.Wave6SessionTest do
                chunk_size_rows: 10_000,
                chunk_size_bytes: 16_777_216,
                batch_of_chunks_size_bytes: 1_073_741_824,
-               size_limit: nil
+               size_limit: nil,
+               timestamp_nanos_enabled: false
              }
+    end
+
+    test "reads the Spark 4.3 nanosecond timestamp preview flag" do
+      enabled = [{"spark.sql.timestampNanosTypes.enabled", " TRUE "}]
+      disabled = [{"spark.sql.timestampNanosTypes.enabled", "false"}]
+      unknown = [{"spark.sql.timestampNanosTypes.enabled", nil}]
+
+      assert Session.__parse_local_relation_configs__(enabled).timestamp_nanos_enabled
+      refute Session.__parse_local_relation_configs__(disabled).timestamp_nanos_enabled
+      refute Session.__parse_local_relation_configs__(unknown).timestamp_nanos_enabled
     end
 
     test "missing chunking keys (Spark 3.5) keep every default, including the threshold" do
@@ -141,7 +152,8 @@ defmodule SparkEx.Unit.Wave6SessionTest do
                chunk_size_rows: 10_000,
                chunk_size_bytes: 16 * 1024 * 1024,
                batch_of_chunks_size_bytes: 1024 * 1024 * 1024,
-               size_limit: nil
+               size_limit: nil,
+               timestamp_nanos_enabled: false
              }
     end
 

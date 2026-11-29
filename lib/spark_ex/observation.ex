@@ -319,6 +319,40 @@ defmodule SparkEx.Observation do
   # 86_400 seconds in a day → upper bound (exclusive) for nanos within a day.
   @max_time_nanos 86_400 * 1_000_000_000
 
+  # TIME(7..9) and the Spark 4.3 nanosecond timestamps decode losslessly.
+  def decode_literal(%Expression.Literal{
+        literal_type: {:time, %Expression.Literal.Time{nano: nano, precision: precision}}
+      })
+      when is_integer(nano) and nano >= 0 and nano < @max_time_nanos and precision in 7..9 do
+    SparkEx.Nanos.from_integer(nano, :time, precision)
+  end
+
+  def decode_literal(%Expression.Literal{
+        literal_type:
+          {:timestamp_ntz_nanos,
+           %Expression.Literal.TimestampNTZNanos{
+             epoch_micros: micros,
+             nanos_within_micro: nanos,
+             precision: precision
+           }}
+      })
+      when is_integer(micros) and nanos in 0..999 do
+    SparkEx.Nanos.from_integer(micros * 1000 + nanos, :timestamp_ntz, precision || 9)
+  end
+
+  def decode_literal(%Expression.Literal{
+        literal_type:
+          {:timestamp_ltz_nanos,
+           %Expression.Literal.TimestampLTZNanos{
+             epoch_micros: micros,
+             nanos_within_micro: nanos,
+             precision: precision
+           }}
+      })
+      when is_integer(micros) and nanos in 0..999 do
+    SparkEx.Nanos.from_integer(micros * 1000 + nanos, :timestamp_ltz, precision || 9)
+  end
+
   def decode_literal(%Expression.Literal{
         literal_type: {:time, %Expression.Literal.Time{nano: nano}}
       })

@@ -88,9 +88,11 @@ defmodule SparkEx.Integration.FunctionsSubsetTest do
         assert row["decoded"] in [%{"id" => 1}, %{"id" => 1.0}]
 
       {:error, %SparkEx.Error.Remote{} = error} ->
-        if error.error_class == "PROTOBUF_DESCRIPTOR_FILE_NOT_FOUND" do
-          assert is_binary(error.message)
-          assert error.message =~ "descriptor"
+        # Stock Spark distributions do not bundle the spark-protobuf module;
+        # without it the function resolves but cannot run. Any other error
+        # (in particular the descriptor being mistaken for a file path) fails.
+        if error.error_class == "PROTOBUF_NOT_LOADED_SQL_FUNCTIONS_UNUSABLE" do
+          assert error.message =~ "PROTOBUF"
         else
           flunk("unexpected protobuf roundtrip error: #{inspect(error)}")
         end

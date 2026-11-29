@@ -100,6 +100,9 @@ defmodule SparkEx.Error do
       # retried attempt. `enriched?` records that the lazy fetch has already
       # been attempted so it never runs twice for the same error.
       :error_id,
+      # Client-generated ID of the ExecutePlan operation that failed, when the
+      # error comes from an execution (Spark 4.3 clients expose the same).
+      :operation_id,
       enriched?: false
     ]
 

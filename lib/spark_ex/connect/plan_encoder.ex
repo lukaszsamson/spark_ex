@@ -916,6 +916,19 @@ defmodule SparkEx.Connect.PlanEncoder do
     {relation, counter}
   end
 
+  def encode_relation({:zip, left_plan, right_plan}, counter) do
+    {plan_id, counter} = next_id(counter)
+    {left, counter} = encode_relation(left_plan, counter)
+    {right, counter} = encode_relation(right_plan, counter)
+
+    relation = %Relation{
+      common: %RelationCommon{plan_id: plan_id},
+      rel_type: {:zip, %Spark.Connect.Zip{left: left, right: right}}
+    }
+
+    {relation, counter}
+  end
+
   def encode_relation(
         {:nearest_by_join, left_plan, right_plan, ranking_expression, num_results, join_type,
          mode, direction},
@@ -2441,6 +2454,12 @@ defmodule SparkEx.Connect.PlanEncoder do
     {{:subquery_alias, child_plan, alias_name}, plan_ids, refs, counter}
   end
 
+  defp rewrite_plan({:zip, left_plan, right_plan}, plan_ids, refs, counter) do
+    {left_plan, plan_ids, refs, counter} = rewrite_plan(left_plan, plan_ids, refs, counter)
+    {right_plan, plan_ids, refs, counter} = rewrite_plan(right_plan, plan_ids, refs, counter)
+    {{:zip, left_plan, right_plan}, plan_ids, refs, counter}
+  end
+
   defp rewrite_plan(
          {:nearest_by_join, left_plan, right_plan, ranking_expression, num_results, join_type,
           mode, direction},
@@ -3602,6 +3621,44 @@ defmodule SparkEx.Connect.PlanEncoder do
     }
   end
 
+  # Nanosecond-precision values (Spark 4.3): TIME(7..9) rides the existing Time
+  # literal; timestamps use the dedicated nanos arms, which carry epoch micros
+  # plus the nanoseconds within that microsecond.
+  defp encode_literal(%SparkEx.Nanos{value: %Time{}} = nanos) do
+    %Expression.Literal{
+      literal_type:
+        {:time,
+         %Expression.Literal.Time{
+           nano: SparkEx.Nanos.to_integer(nanos),
+           precision: nanos.precision
+         }}
+    }
+  end
+
+  defp encode_literal(%SparkEx.Nanos{value: %NaiveDateTime{}} = nanos) do
+    %Expression.Literal{
+      literal_type:
+        {:timestamp_ntz_nanos,
+         %Expression.Literal.TimestampNTZNanos{
+           epoch_micros: SparkEx.Nanos.epoch_micros(nanos),
+           nanos_within_micro: nanos.nanosecond,
+           precision: nanos.precision
+         }}
+    }
+  end
+
+  defp encode_literal(%SparkEx.Nanos{value: %DateTime{}} = nanos) do
+    %Expression.Literal{
+      literal_type:
+        {:timestamp_ltz_nanos,
+         %Expression.Literal.TimestampLTZNanos{
+           epoch_micros: SparkEx.Nanos.epoch_micros(nanos),
+           nanos_within_micro: nanos.nanosecond,
+           precision: nanos.precision
+         }}
+    }
+  end
+
   # Explorer/Elixir non-finite float sentinels. These must precede the generic
   # atom clause below, which would otherwise encode them as strings and silently
   # change the column type on a collect -> create_dataframe round-trip.
@@ -4002,6 +4059,16 @@ defmodule SparkEx.Connect.PlanEncoder do
     do: %DataType{kind: {:timestamp_ntz, %DataType.TimestampNTZ{}}}
 
   defp infer_literal_data_type(%Time{}), do: %DataType{kind: {:time, %DataType.Time{}}}
+
+  defp infer_literal_data_type(%SparkEx.Nanos{value: %Time{}, precision: p}),
+    do: %DataType{kind: {:time, %DataType.Time{precision: p}}}
+
+  defp infer_literal_data_type(%SparkEx.Nanos{value: %NaiveDateTime{}, precision: p}),
+    do: %DataType{kind: {:timestamp_ntz_nanos, %DataType.TimestampNTZNanos{precision: p}}}
+
+  defp infer_literal_data_type(%SparkEx.Nanos{value: %DateTime{}, precision: p}),
+    do: %DataType{kind: {:timestamp_ltz_nanos, %DataType.TimestampLTZNanos{precision: p}}}
+
   defp infer_literal_data_type(_), do: %DataType{kind: {:string, %DataType.String{}}}
 
   # Promotes a child literal so its `literal_type` matches the merged
