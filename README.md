@@ -19,6 +19,7 @@ See [Spark 4.2 APIs and compatibility](docs/spark_42.md) for grouping ordinals,
 DataFrame readers, catalog operations, CDC, streaming/write flags, and operation status,
 and [Spark 4.3 APIs and compatibility](docs/spark_43.md) for `DataFrame.zip/2`,
 the new functions, nanosecond temporal values, operation IDs, and stream deadlines.
+[Declarative Pipelines](docs/pipelines.md) covers `SparkEx.Pipeline`.
 
 ## Features
 

@@ -150,9 +150,12 @@ earlier value for the key.
 
 ## Not covered
 
-Declarative Pipelines (including the new SCD Type 2 Auto CDC fields), the
-Connect REST administration API and the gRPC UDF execution protocol have no
-SparkEx API. The generated protobuf modules include the pipeline messages.
+The Connect REST administration API and the gRPC UDF execution protocol have no
+SparkEx API.
+
+Declarative Pipelines, including the new SCD Type 2 Auto CDC fields, are
+available through `SparkEx.Pipeline`; see
+[Declarative Pipelines](pipelines.md).
 
 ## Server behavior
 
