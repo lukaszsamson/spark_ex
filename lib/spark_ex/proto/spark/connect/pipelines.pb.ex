@@ -25,6 +25,7 @@ defmodule Spark.Connect.PipelineCommand.DefineFlow.SCDType do
 
   field(:SCD_TYPE_UNSPECIFIED, 0)
   field(:SCD_TYPE_1, 1)
+  field(:SCD_TYPE_2, 2)
 end
 
 defmodule Spark.Connect.PipelineCommand.CreateDataflowGraph.SqlConfEntry do
@@ -245,6 +246,18 @@ defmodule Spark.Connect.PipelineCommand.DefineFlow.AutoCdcFlowDetails do
     type: Spark.Connect.PipelineCommand.DefineFlow.SCDType,
     json_name: "storedAsScdType",
     enum: true
+  )
+
+  field(:track_history_column_list, 11,
+    repeated: true,
+    type: Spark.Connect.Expression,
+    json_name: "trackHistoryColumnList"
+  )
+
+  field(:track_history_except_column_list, 12,
+    repeated: true,
+    type: Spark.Connect.Expression,
+    json_name: "trackHistoryExceptColumnList"
   )
 
   field(:ignore_null_updates_column_list, 14,

@@ -1,4 +1,4 @@
-# Apache Spark v4.2.0 32f7299601108917fb01920a54e084595b7b3bf8
+# Apache Spark v4.3.0 98bc0212c94705434471627068f41e374ccab143
 # python/pyspark/sql/connect/functions/builtin.py
 # Public top-level function definitions; regenerate from the pinned source.
 abs
@@ -81,6 +81,7 @@ collate
 collation
 collect_list
 collect_set
+collect_union
 concat
 concat_ws
 contains
@@ -94,6 +95,7 @@ count
 count_distinct
 count_if
 count_min_sketch
+counter_diff
 covar_pop
 covar_samp
 crc32
@@ -156,6 +158,7 @@ floor
 forall
 format_number
 format_string
+from_base32
 from_csv
 from_json
 from_unixtime
@@ -174,6 +177,7 @@ hll_sketch_agg
 hll_sketch_estimate
 hll_union
 hll_union_agg
+hmac
 hour
 hours
 hypot
@@ -192,6 +196,7 @@ is_variant_null
 isnan
 isnotnull
 isnull
+jaro_winkler_similarity
 java_method
 json_array_length
 json_object_keys
@@ -413,7 +418,9 @@ timestamp_add
 timestamp_diff
 timestamp_micros
 timestamp_millis
+timestamp_nanos
 timestamp_seconds
+to_base32
 to_binary
 to_char
 to_csv
@@ -458,7 +465,10 @@ try_to_time
 try_to_timestamp
 try_url_decode
 try_validate_utf8
+try_variant_array_append
 try_variant_get
+try_variant_insert
+try_variant_set
 tuple_difference_double
 tuple_difference_integer
 tuple_difference_theta_double
@@ -493,6 +503,7 @@ uniform
 unix_date
 unix_micros
 unix_millis
+unix_nanos
 unix_seconds
 unix_timestamp
 unwrap_udt
@@ -505,7 +516,19 @@ validate_utf8
 var_pop
 var_samp
 variance
+variant_array_append
+variant_delete
 variant_get
+variant_insert
+variant_set
+variant_strip_nulls
+vector_avg
+vector_cosine_similarity
+vector_inner_product
+vector_l2_distance
+vector_norm
+vector_normalize
+vector_sum
 version
 weekday
 weekofyear

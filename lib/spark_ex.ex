@@ -78,6 +78,16 @@ defmodule SparkEx do
   end
 
   @doc """
+  Starts a new, independent session against the same server.
+
+  See `SparkEx.Session.new_session/1`.
+  """
+  @spec new_session(GenServer.server()) :: {:ok, pid()} | {:error, term()}
+  def new_session(session) do
+    SparkEx.Session.new_session(session)
+  end
+
+  @doc """
   Returns the Spark version from the connected server.
   """
   @spec spark_version(GenServer.server()) :: {:ok, String.t()} | {:error, term()}

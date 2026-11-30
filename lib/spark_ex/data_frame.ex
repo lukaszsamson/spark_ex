@@ -1574,6 +1574,26 @@ defmodule SparkEx.DataFrame do
   end
 
   @doc """
+  Combines the columns of two DataFrames side by side (PySpark `DataFrame.zip`).
+
+  Both DataFrames must derive from the same underlying plan and differ only by
+  their projections (for example two `select/2` calls over the same source);
+  Spark rejects inputs that merely have the same row count. Requires Spark 4.3+.
+
+  ## Examples
+
+      base = SparkEx.range(session, 3)
+      left = DataFrame.select(base, [Functions.col("id")])
+      right = DataFrame.select(base, [Column.alias_(Column.multiply(Functions.col("id"), 2), "x2")])
+      DataFrame.zip(left, right)
+  """
+  @spec zip(t(), t()) :: t()
+  def zip(%__MODULE__{} = left, %__MODULE__{} = right) do
+    ensure_same_session!(left, right, :zip)
+    update_plan(left, {:zip, left.plan, right.plan})
+  end
+
+  @doc """
   Converts each row to a JSON string, returning a single-column DataFrame.
 
   Equivalent to PySpark's `DataFrame.toJSON()`.
@@ -1872,6 +1892,16 @@ defmodule SparkEx.DataFrame do
   @spec execution_info(t()) :: {:ok, map()} | {:error, term()}
   def execution_info(%__MODULE__{} = df) do
     SparkEx.Session.last_execution_metrics(df.session)
+  end
+
+  @doc """
+  Returns the operation ID of the last action on the session (`nil` when none
+  ran yet). See `SparkEx.Session.last_operation_id/1` for the attribution
+  caveats and the per-action `:on_operation_id` option.
+  """
+  @spec last_operation_id(t()) :: {:ok, String.t() | nil} | {:error, term()}
+  def last_operation_id(%__MODULE__{} = df) do
+    SparkEx.Session.last_operation_id(df.session)
   end
 
   @doc "Alias for `execution_info/1` (PySpark `executionInfo`)."

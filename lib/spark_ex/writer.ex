@@ -115,7 +115,12 @@ defmodule SparkEx.Writer do
   end
 
   @doc """
-  Sets a single writer option.
+  Sets a single writer option. A `nil` value removes the key, so `nil` is
+  never sent to the server.
+
+  PySpark 4.3 ignores a `None` value instead (an earlier value for the key is
+  kept); in SparkEx `nil` consistently clears the option on every reader and
+  writer builder.
   """
   @spec option(t(), String.t(), term()) :: t()
   def option(%__MODULE__{} = writer, key, nil) when is_binary(key) or is_atom(key) do

@@ -165,13 +165,12 @@ defmodule SparkEx.Macros.FunctionRegistry do
       {:substring_index, "substring_index", {:col_lit, 2},
        group: :string, doc: "Returns substring before count occurrences of delimiter."},
       {:translate, "translate", {:col_lit, 2}, group: :string, doc: "Translates characters."},
-      # PySpark's instr(str, substr) takes the substring as a literal, not a column.
-      {:instr, "instr", {:col_lit, 1},
-       group: :string, doc: "Position of first occurrence of substr."},
+      # instr hand-written in Functions: optional start/occurrence (Spark 4.3)
+      # {:instr, ...} — see Functions.instr/2,3,4
       {:regexp_extract, "regexp_extract", {:col_lit, 2},
        group: :string, doc: "Extracts regex group."},
-      {:regexp_replace, "regexp_replace", {:col_lit, 2},
-       group: :string, doc: "Replaces regex matches."},
+      # regexp_replace hand-written in Functions: optional position (Spark 4.3)
+      # {:regexp_replace, ...} — see Functions.regexp_replace/3,4
       {:regexp_count, "regexp_count", :two_col,
        group: :string, doc: "Counts regex pattern occurrences."},
       # regexp_extract_all hand-written in Functions: idx is optional (default omitted)
@@ -194,6 +193,13 @@ defmodule SparkEx.Macros.FunctionRegistry do
        group: :string, doc: "Formats number with d decimal places."},
       {:base64, "base64", :one_col, group: :string, doc: "Base64 encodes binary."},
       {:unbase64, "unbase64", :one_col, group: :string, doc: "Decodes base64 string."},
+      {:to_base32, "to_base32", :one_col,
+       group: :string, doc: "Base32 encodes binary (Spark 4.3+)."},
+      {:from_base32, "from_base32", :one_col,
+       group: :string, doc: "Decodes a base32 string to binary (Spark 4.3+)."},
+      {:jaro_winkler_similarity, "jaro_winkler_similarity", :two_col,
+       group: :string,
+       doc: "Jaro-Winkler similarity of two strings, between 0.0 and 1.0 (Spark 4.3+)."},
       {:length, "length", :one_col, group: :string, doc: "Returns length of string or binary."},
       {:octet_length, "octet_length", :one_col,
        group: :string, doc: "Returns byte length of string."},
@@ -269,7 +275,7 @@ defmodule SparkEx.Macros.FunctionRegistry do
       {:current_time, "current_time", :zero_or_lit_1,
        group: :datetime,
        doc:
-         "Returns current time. With one argument, accepts a TIME precision literal (0..6) — emits `current_time(lit(precision))`."},
+         "Returns current time. With one argument, accepts a TIME precision literal (0..6; 0..9 on Spark 4.3+) — emits `current_time(lit(precision))`."},
       {:current_timezone, "current_timezone", :zero,
        group: :datetime, doc: "Returns current timezone string."},
       {:localtimestamp_, "localtimestamp", :zero,
@@ -337,6 +343,13 @@ defmodule SparkEx.Macros.FunctionRegistry do
        group: :datetime, doc: "Returns milliseconds since epoch."},
       {:unix_seconds, "unix_seconds", :one_col,
        group: :datetime, doc: "Returns seconds since epoch."},
+      {:unix_nanos, "unix_nanos", :one_col,
+       group: :datetime, doc: "Returns nanoseconds since epoch (Spark 4.3+)."},
+      {:timestamp_nanos, "timestamp_nanos", :one_col,
+       group: :datetime,
+       doc:
+         "Creates a nanosecond-precision timestamp from nanoseconds since epoch (Spark 4.3+; " <>
+           "requires `spark.sql.timestampNanosTypes.enabled`)."},
       {:timestamp_seconds, "timestamp_seconds", :one_col,
        group: :datetime, doc: "Creates timestamp from seconds."},
       {:timestamp_millis, "timestamp_millis", :one_col,
@@ -482,6 +495,9 @@ defmodule SparkEx.Macros.FunctionRegistry do
        group: :aggregate, doc: "Collects values into list.", aliases: [:array_agg]},
       {:collect_set, "collect_set", :one_col,
        group: :aggregate, doc: "Collects distinct values into set."},
+      {:collect_union, "collect_union", :one_col,
+       group: :aggregate,
+       doc: "Aggregates array values into the distinct union of their elements (Spark 4.3+)."},
       {:sum_distinct, "sum", :one_col,
        group: :aggregate, doc: "Computes sum of distinct values.", is_distinct: true},
       # approx_count_distinct is hand-written in Functions to support rsd parameter
@@ -600,6 +616,11 @@ defmodule SparkEx.Macros.FunctionRegistry do
       {:md5, "md5", :one_col, group: :hash, doc: "MD5 hash."},
       {:sha1, "sha1", :one_col, group: :hash, doc: "SHA-1 hash.", aliases: [:sha]},
       {:sha2, "sha2", {:col_lit, 1}, group: :hash, doc: "SHA-2 hash with bit length."},
+      {:hmac, "hmac", {:two_col_opt_col, :algorithm},
+       group: :hash,
+       doc:
+         "Keyed-hash message authentication code of `message` under `key` (Spark 4.3+). " <>
+           "The optional algorithm is a column expression, e.g. `lit(\"SHA256\")`."},
       {:crc32, "crc32", :one_col, group: :hash, doc: "CRC32 hash."},
       {:hash, "hash", :n_col, group: :hash, doc: "Murmur3 hash of columns."},
       {:xxhash64, "xxhash64", :n_col, group: :hash, doc: "xxHash64 of columns."}

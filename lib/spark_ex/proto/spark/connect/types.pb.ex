@@ -154,6 +154,30 @@ defmodule Spark.Connect.DataType.Time do
   field(:type_variation_reference, 2, type: :uint32, json_name: "typeVariationReference")
 end
 
+defmodule Spark.Connect.DataType.TimestampNTZNanos do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "spark.connect.DataType.TimestampNTZNanos",
+    protoc_gen_elixir_version: "0.17.0",
+    syntax: :proto3
+
+  field(:precision, 1, proto3_optional: true, type: :int32)
+  field(:type_variation_reference, 2, type: :uint32, json_name: "typeVariationReference")
+end
+
+defmodule Spark.Connect.DataType.TimestampLTZNanos do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "spark.connect.DataType.TimestampLTZNanos",
+    protoc_gen_elixir_version: "0.17.0",
+    syntax: :proto3
+
+  field(:precision, 1, proto3_optional: true, type: :int32)
+  field(:type_variation_reference, 2, type: :uint32, json_name: "typeVariationReference")
+end
+
 defmodule Spark.Connect.DataType.CalendarInterval do
   @moduledoc false
 
@@ -407,4 +431,16 @@ defmodule Spark.Connect.DataType do
   field(:geography, 27, type: Spark.Connect.DataType.Geography, oneof: 0)
   field(:unparsed, 24, type: Spark.Connect.DataType.Unparsed, oneof: 0)
   field(:time, 28, type: Spark.Connect.DataType.Time, oneof: 0)
+
+  field(:timestamp_ntz_nanos, 29,
+    type: Spark.Connect.DataType.TimestampNTZNanos,
+    json_name: "timestampNtzNanos",
+    oneof: 0
+  )
+
+  field(:timestamp_ltz_nanos, 30,
+    type: Spark.Connect.DataType.TimestampLTZNanos,
+    json_name: "timestampLtzNanos",
+    oneof: 0
+  )
 end

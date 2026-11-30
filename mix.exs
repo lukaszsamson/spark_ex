@@ -88,6 +88,7 @@ defmodule SparkEx.MixProject do
       extras: [
         "README.md",
         "docs/spark_42.md",
+        "docs/spark_43.md",
         "CHANGELOG.md",
         "notebooks/spark_ex_demo.livemd",
         "LICENSE"

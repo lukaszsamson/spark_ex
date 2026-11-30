@@ -113,6 +113,10 @@ defmodule SparkEx.Connect.TypeMapper do
   # naive dtype, collapsing TIMESTAMP into TIMESTAMP_NTZ and warning per use.
   defp map_kind(:timestamp, _dt), do: {:datetime, :microsecond, "Etc/UTC"}
   defp map_kind(:timestamp_ntz, _dt), do: {:naive_datetime, :microsecond}
+  # Spark 4.3 nanosecond-capable timestamps (precision 7..9) travel as standard
+  # Arrow Timestamp(NANOSECOND); keep the full precision in the Explorer dtype.
+  defp map_kind(:timestamp_ltz_nanos, _dt), do: {:datetime, :nanosecond, "Etc/UTC"}
+  defp map_kind(:timestamp_ntz_nanos, _dt), do: {:naive_datetime, :nanosecond}
   # Explorer 0.11's only time dtype is the bare atom `:time`; {:time, _} is not
   # a valid dtype and raises in check_dtypes!.
   defp map_kind(:time, _dt), do: :time
@@ -235,6 +239,8 @@ defmodule SparkEx.Connect.TypeMapper do
   defp simple(:date, _), do: "date"
   defp simple(:timestamp, _), do: "timestamp"
   defp simple(:timestamp_ntz, _), do: "timestamp_ntz"
+  defp simple(:timestamp_ltz_nanos, %{precision: p}), do: "timestamp_ltz(#{p || 9})"
+  defp simple(:timestamp_ntz_nanos, %{precision: p}), do: "timestamp_ntz(#{p || 9})"
 
   defp simple(:time, %DataType.Time{precision: p}) when is_integer(p), do: "time(#{p})"
   # TimeType default precision is 6.
@@ -346,6 +352,8 @@ defmodule SparkEx.Connect.TypeMapper do
   defp direct_ddl(:date, _), do: "DATE"
   defp direct_ddl(:timestamp, _), do: "TIMESTAMP"
   defp direct_ddl(:timestamp_ntz, _), do: "TIMESTAMP_NTZ"
+  defp direct_ddl(:timestamp_ltz_nanos, %{precision: p}), do: "TIMESTAMP_LTZ(#{p || 9})"
+  defp direct_ddl(:timestamp_ntz_nanos, %{precision: p}), do: "TIMESTAMP_NTZ(#{p || 9})"
 
   defp direct_ddl(:time, %DataType.Time{precision: precision}) when is_integer(precision) do
     "TIME(#{precision})"
@@ -561,14 +569,36 @@ defmodule SparkEx.Connect.TypeMapper do
     explorer_schema_to_ddl(Map.to_list(dtypes))
   end
 
-  def explorer_schema_to_ddl(dtypes) when is_list(dtypes) do
+  def explorer_schema_to_ddl(dtypes) when is_list(dtypes), do: explorer_schema_to_ddl(dtypes, [])
+
+  @doc """
+  Same as `explorer_schema_to_ddl/1` with options.
+
+    * `:timestamp_nanos` — when `true`, nanosecond Explorer timestamps map to
+      the Spark 4.3 `TIMESTAMP_LTZ(9)` / `TIMESTAMP_NTZ(9)` types instead of the
+      microsecond `TIMESTAMP` / `TIMESTAMP_NTZ` (default `false`; the server
+      must have `spark.sql.timestampNanosTypes.enabled`).
+    * `:overrides` — `%{column_name => ddl_type}` taking precedence over the
+      dtype mapping.
+  """
+  @spec explorer_schema_to_ddl([{String.t(), term()}], keyword()) :: String.t()
+  def explorer_schema_to_ddl(dtypes, opts) when is_list(dtypes) and is_list(opts) do
+    nanos? = Keyword.get(opts, :timestamp_nanos, false)
+    overrides = Keyword.get(opts, :overrides, %{})
+
     Enum.map_join(dtypes, ", ", fn
       {name, dtype} when is_binary(name) ->
-        "#{SparkEx.Types.quote_identifier(name)} #{to_spark_ddl_type(dtype)}"
+        type = Map.get_lazy(overrides, name, fn -> ddl_type(dtype, nanos?) end)
+        "#{SparkEx.Types.quote_identifier(name)} #{type}"
 
       other ->
         raise ArgumentError,
               "explorer_schema_to_ddl expected a list of {name, dtype} tuples with binary names, got element: #{inspect(other)}"
     end)
   end
+
+  defp ddl_type({:datetime, :nanosecond, _tz}, true), do: "TIMESTAMP_LTZ(9)"
+  defp ddl_type({:naive_datetime, :nanosecond}, true), do: "TIMESTAMP_NTZ(9)"
+  defp ddl_type({:list, element}, true), do: "ARRAY<#{ddl_type(element, true)}>"
+  defp ddl_type(dtype, _nanos?), do: to_spark_ddl_type(dtype)
 end

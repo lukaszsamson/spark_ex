@@ -10,13 +10,15 @@ protobuf contract, giving Elixir and Livebook first-class access to
 distributed Spark SQL, DataFrames, streaming, and the catalog &mdash; without
 a JVM in your application.
 
-Targets **Spark 3.5 - 4.2**. The Spark 4.2 protocol is vendored; newer
+Targets **Spark 3.5 - 4.3**. The Spark 4.3 protocol is vendored; newer
 server APIs are added incrementally. Newly added SQL functions require the
-server version that implements them (most require Spark 4.2; KLL merge
-aggregates are available in Spark 4.1.2).
+server version that implements them (KLL merge aggregates are available in
+Spark 4.1.2; most others need Spark 4.2 or 4.3).
 
 See [Spark 4.2 APIs and compatibility](docs/spark_42.md) for grouping ordinals,
-DataFrame readers, catalog operations, CDC, streaming/write flags, and operation status.
+DataFrame readers, catalog operations, CDC, streaming/write flags, and operation status,
+and [Spark 4.3 APIs and compatibility](docs/spark_43.md) for `DataFrame.zip/2`,
+the new functions, nanosecond temporal values, operation IDs, and stream deadlines.
 
 ## Features
 
@@ -348,7 +350,7 @@ listed in the script; newer-server tests are excluded by version.
 
 ```bash
 curl -L -o /tmp/spark.tgz \
-  'https://dlcdn.apache.org/spark/spark-4.2.0/spark-4.2.0-bin-hadoop3.tgz'
+  'https://dlcdn.apache.org/spark/spark-4.3.0/spark-4.3.0-bin-hadoop3.tgz'
 tar -xzf /tmp/spark.tgz -C test/
 ```
 
@@ -356,7 +358,7 @@ tar -xzf /tmp/spark.tgz -C test/
 
 ```bash
 export JAVA_HOME="/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home"
-export SPARK_HOME="test/spark-4.2.0-bin-hadoop3"
+export SPARK_HOME="test/spark-4.3.0-bin-hadoop3"
 bash "$SPARK_HOME/sbin/start-connect-server.sh" \
   --conf spark.connect.grpc.binding.port=15002
 ```
@@ -373,9 +375,10 @@ SPARK_REMOTE="sc://localhost:15002" mix test
 SPARK_REMOTE="sc://my-spark-host:15002" mix test
 ```
 
-Older servers (3.5, 4.0, 4.1) remain supported; 4.2-only integration tests are
-excluded automatically via `min_spark` tags when the server doesn't advertise
-that version. Spark 4.2 also ships a set of provider fixtures (CDC, real-time
+Older servers (3.5, 4.0, 4.1, 4.2) remain supported (Spark 4.0 has reached end
+of life and is no longer part of the CI matrix); integration tests that
+need a newer server are excluded automatically via `min_spark` tags when the
+server doesn't advertise that version. Spark 4.2 also ships a set of provider fixtures (CDC, real-time
 streaming, pending-operation cancellation) for tests gated behind
 `SPARK_EX_TEST_PROVIDERS=1` — see
 [Spark 4.2 test server setup](https://github.com/lukaszsamson/spark_ex/blob/main/test/support/spark42/README.md) for how to
@@ -391,7 +394,7 @@ To update protos from a new Spark release:
 
 ```bash
 # Copy protos from Spark source
-git clone --depth 1 --branch v4.2.0 https://github.com/apache/spark.git /tmp/spark
+git clone --depth 1 --branch v4.3.0 https://github.com/apache/spark.git /tmp/spark
 cp /tmp/spark/sql/connect/common/src/main/protobuf/spark/connect/*.proto \
    priv/proto/spark/connect/
 
@@ -436,7 +439,7 @@ lib/
       type_mapper.ex              # Spark DataType <-> Explorer dtype
     proto/spark/connect/*.pb.ex   # Generated protobuf modules
 
-priv/proto/spark/connect/         # Vendored Spark Connect protos (v4.2.0)
+priv/proto/spark/connect/         # Vendored Spark Connect protos (v4.3.0)
 notebooks/spark_ex_demo.livemd    # Interactive Livebook demo
 test/unit/                        # Unit tests
 test/integration/                 # Integration tests

@@ -15,7 +15,7 @@ if System.get_env("SPARK_REMOTE") do
     SparkEx.Session.stop(session)
 
     excludes =
-      for v <- ["4.0", "4.1", "4.2"],
+      for v <- ["4.0", "4.1", "4.2", "4.3"],
           Version.compare(Version.parse!(vsn), Version.parse!("#{v}.0")) == :lt,
           do: {:min_spark, v}
 

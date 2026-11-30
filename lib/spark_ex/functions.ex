@@ -852,6 +852,99 @@ defmodule SparkEx.Functions do
   end
 
   @doc """
+  Position of an occurrence of `substr` in `str` (1-based; 0 when not found).
+
+  `substr` is a string literal or a Column. Spark 4.3 adds the optional
+  `start` position and `occurrence` count (integers or Columns); when only
+  `occurrence` is given `start` defaults to 1.
+
+  ## Examples
+
+      instr(col("s"), "b")
+      instr(col("s"), "b", 2)
+      instr(col("s"), "b", 1, 2)
+  """
+  @spec instr(
+          Column.t() | String.t(),
+          Column.t() | String.t(),
+          Column.t() | integer() | nil,
+          Column.t() | integer() | nil
+        ) :: Column.t()
+  def instr(str, substr, start \\ nil, occurrence \\ nil) do
+    args =
+      case {start, occurrence} do
+        {nil, nil} ->
+          []
+
+        {start, nil} ->
+          [lit_int_expr!(start, :instr, :start)]
+
+        {nil, occ} ->
+          [{:lit, 1}, lit_int_expr!(occ, :instr, :occurrence)]
+
+        {start, occ} ->
+          [lit_int_expr!(start, :instr, :start), lit_int_expr!(occ, :instr, :occurrence)]
+      end
+
+    %Column{expr: {:fn, "instr", [to_expr(str), lit_expr(substr) | args], false}}
+  end
+
+  @doc """
+  Replaces substrings of `str` matching the regex `pattern` with `replacement`.
+
+  `pattern` and `replacement` are string literals or Columns. Spark 4.3 adds
+  the optional 1-based `position` to start matching from (integer or Column).
+
+  ## Examples
+
+      regexp_replace(col("s"), "\\\\d+", "#")
+      regexp_replace(col("s"), "\\\\d+", "#", 3)
+  """
+  @spec regexp_replace(Column.t() | String.t(), term(), term(), Column.t() | integer() | nil) ::
+          Column.t()
+  def regexp_replace(str, pattern, replacement, position \\ nil) do
+    args =
+      case position do
+        nil -> []
+        pos -> [lit_int_expr!(pos, :regexp_replace, :position)]
+      end
+
+    %Column{
+      expr:
+        {:fn, "regexp_replace", [to_expr(str), lit_expr(pattern), lit_expr(replacement) | args],
+         false}
+    }
+  end
+
+  defp lit_int_expr!(%Column{expr: e}, _fun, _arg), do: e
+  defp lit_int_expr!(value, _fun, _arg) when is_integer(value), do: {:lit, value}
+
+  defp lit_int_expr!(other, fun, arg) do
+    raise ArgumentError,
+          "#{fun} #{inspect(arg)} must be an integer or a Column, got: #{inspect(other)}"
+  end
+
+  @doc """
+  Difference between consecutive values of a cumulative counter, converting it
+  to delta form (Spark 4.3+). Window function: use with `Column.over/2`, ordered
+  by observation time and partitioned by the columns identifying one counter.
+
+  The first row and counter resets yield NULL. A reset is detected when the
+  value decreases or when the optional `start_time` column (when the counter
+  was last set to zero) advances between rows.
+  """
+  @spec counter_diff(Column.t() | String.t(), Column.t() | String.t() | nil) :: Column.t()
+  def counter_diff(value, start_time \\ nil) do
+    args =
+      case start_time do
+        nil -> [to_expr(value)]
+        st -> [to_expr(value), to_expr(st)]
+      end
+
+    %Column{expr: {:fn, "counter_diff", args, false}}
+  end
+
+  @doc """
   Levenshtein edit distance between strings.
 
   Optionally accepts a threshold parameter.
@@ -1041,23 +1134,23 @@ defmodule SparkEx.Functions do
           [
             to_expr(col),
             {:lit, message_name},
-            {:lit, binary_descriptor_set},
+            {:lit, {:binary, binary_descriptor_set}},
             options_expr(options)
           ]
 
         binary_descriptor_set ->
-          [to_expr(col), {:lit, message_name}, {:lit, binary_descriptor_set}]
+          [to_expr(col), {:lit, message_name}, {:lit, {:binary, binary_descriptor_set}}]
 
         desc_file_path && options ->
           [
             to_expr(col),
             {:lit, message_name},
-            {:lit, File.read!(desc_file_path)},
+            {:lit, {:binary, File.read!(desc_file_path)}},
             options_expr(options)
           ]
 
         desc_file_path ->
-          [to_expr(col), {:lit, message_name}, {:lit, File.read!(desc_file_path)}]
+          [to_expr(col), {:lit, message_name}, {:lit, {:binary, File.read!(desc_file_path)}}]
 
         options ->
           [to_expr(col), {:lit, message_name}, options_expr(options)]
@@ -1090,23 +1183,23 @@ defmodule SparkEx.Functions do
           [
             to_expr(col),
             {:lit, message_name},
-            {:lit, binary_descriptor_set},
+            {:lit, {:binary, binary_descriptor_set}},
             options_expr(options)
           ]
 
         binary_descriptor_set ->
-          [to_expr(col), {:lit, message_name}, {:lit, binary_descriptor_set}]
+          [to_expr(col), {:lit, message_name}, {:lit, {:binary, binary_descriptor_set}}]
 
         desc_file_path && options ->
           [
             to_expr(col),
             {:lit, message_name},
-            {:lit, File.read!(desc_file_path)},
+            {:lit, {:binary, File.read!(desc_file_path)}},
             options_expr(options)
           ]
 
         desc_file_path ->
-          [to_expr(col), {:lit, message_name}, {:lit, File.read!(desc_file_path)}]
+          [to_expr(col), {:lit, message_name}, {:lit, {:binary, File.read!(desc_file_path)}}]
 
         options ->
           [to_expr(col), {:lit, message_name}, options_expr(options)]
@@ -1814,6 +1907,157 @@ defmodule SparkEx.Functions do
   @spec is_variant_null(Column.t() | String.t()) :: Column.t()
   def is_variant_null(col) do
     %Column{expr: {:fn, "is_variant_null", [to_expr(col)], false}}
+  end
+
+  @doc """
+  Removes the values at one or more JSON paths from a Variant (Spark 4.3+).
+
+  `paths` is a path or a non-empty list of paths; binaries are path literals
+  (e.g. `"$.a"`), Columns are used as-is.
+  """
+  @spec variant_delete(
+          Column.t() | String.t(),
+          Column.t() | String.t() | [Column.t() | String.t()]
+        ) ::
+          Column.t()
+  def variant_delete(col, paths) do
+    paths = List.wrap(paths)
+
+    if paths == [] do
+      raise ArgumentError, "variant_delete requires at least one path"
+    end
+
+    args = [to_expr(col) | Enum.map(paths, &variant_path_expr!(&1, :variant_delete))]
+    %Column{expr: {:fn, "variant_delete", args, false}}
+  end
+
+  @doc """
+  Inserts `value` at the JSON `path` of a Variant; errors when the path already
+  exists (Spark 4.3+). `path` is a string literal or a Column; `value` is a
+  Column or column name.
+  """
+  @spec variant_insert(Column.t() | String.t(), Column.t() | String.t(), Column.t() | String.t()) ::
+          Column.t()
+  def variant_insert(col, path, value),
+    do: variant_path_value_fn("variant_insert", col, path, value)
+
+  @doc "Like `variant_insert/3` but returns NULL instead of raising (Spark 4.3+)."
+  @spec try_variant_insert(
+          Column.t() | String.t(),
+          Column.t() | String.t(),
+          Column.t() | String.t()
+        ) ::
+          Column.t()
+  def try_variant_insert(col, path, value),
+    do: variant_path_value_fn("try_variant_insert", col, path, value)
+
+  @doc """
+  Appends `value` to the array at the JSON `path` of a Variant (Spark 4.3+).
+  `path` is a string literal or a Column; `value` is a Column or column name.
+  """
+  @spec variant_array_append(
+          Column.t() | String.t(),
+          Column.t() | String.t(),
+          Column.t() | String.t()
+        ) :: Column.t()
+  def variant_array_append(col, path, value),
+    do: variant_path_value_fn("variant_array_append", col, path, value)
+
+  @doc "Like `variant_array_append/3` but returns NULL instead of raising (Spark 4.3+)."
+  @spec try_variant_array_append(
+          Column.t() | String.t(),
+          Column.t() | String.t(),
+          Column.t() | String.t()
+        ) :: Column.t()
+  def try_variant_array_append(col, path, value),
+    do: variant_path_value_fn("try_variant_array_append", col, path, value)
+
+  @doc """
+  Sets the value at the JSON `path` of a Variant (Spark 4.3+).
+
+  `path` is a string literal or a Column; `value` is a Column or column name.
+
+  ## Options
+
+    * `:create_if_missing` — create the path when absent (default `true`)
+  """
+  @spec variant_set(
+          Column.t() | String.t(),
+          Column.t() | String.t(),
+          Column.t() | String.t(),
+          keyword()
+        ) :: Column.t()
+  def variant_set(col, path, value, opts \\ []),
+    do: variant_set_fn("variant_set", col, path, value, opts)
+
+  @doc "Like `variant_set/4` but returns NULL instead of raising (Spark 4.3+)."
+  @spec try_variant_set(
+          Column.t() | String.t(),
+          Column.t() | String.t(),
+          Column.t() | String.t(),
+          keyword()
+        ) :: Column.t()
+  def try_variant_set(col, path, value, opts \\ []),
+    do: variant_set_fn("try_variant_set", col, path, value, opts)
+
+  @doc """
+  Removes null-valued object fields from a Variant (Spark 4.3+).
+
+  ## Options
+
+    * `:include_arrays` — also strip null array elements (default `true`)
+  """
+  @spec variant_strip_nulls(Column.t() | String.t(), keyword()) :: Column.t()
+  def variant_strip_nulls(col, opts \\ []) do
+    include_arrays = fetch_boolean_opt!(opts, :include_arrays, true, :variant_strip_nulls)
+    %Column{expr: {:fn, "variant_strip_nulls", [to_expr(col), {:lit, include_arrays}], false}}
+  end
+
+  defp variant_path_value_fn(name, col, path, value) do
+    args = [to_expr(col), variant_path_expr!(path, name), to_expr(value)]
+    %Column{expr: {:fn, name, args, false}}
+  end
+
+  defp variant_set_fn(name, col, path, value, opts) do
+    create_if_missing = fetch_boolean_opt!(opts, :create_if_missing, true, name)
+
+    args = [
+      to_expr(col),
+      variant_path_expr!(path, name),
+      to_expr(value),
+      {:lit, create_if_missing}
+    ]
+
+    %Column{expr: {:fn, name, args, false}}
+  end
+
+  defp variant_path_expr!(%Column{expr: e}, _fun), do: e
+  defp variant_path_expr!(path, _fun) when is_binary(path), do: {:lit, path}
+
+  defp variant_path_expr!(other, fun) do
+    raise ArgumentError,
+          "#{fun} path must be a string literal or a Column, got: #{inspect(other)}"
+  end
+
+  defp fetch_boolean_opt!(opts, key, default, fun) when is_list(opts) do
+    case Keyword.validate(opts, [{key, default}]) do
+      {:ok, validated} ->
+        case Keyword.fetch!(validated, key) do
+          value when is_boolean(value) ->
+            value
+
+          other ->
+            raise ArgumentError,
+                  "#{fun} #{inspect(key)} must be a boolean, got: #{inspect(other)}"
+        end
+
+      {:error, unknown} ->
+        raise ArgumentError, "unknown #{fun} options: #{inspect(unknown)}"
+    end
+  end
+
+  defp fetch_boolean_opt!(opts, _key, _default, fun) do
+    raise ArgumentError, "#{fun} options must be a keyword list, got: #{inspect(opts)}"
   end
 
   @doc """

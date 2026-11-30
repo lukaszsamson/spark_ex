@@ -1292,7 +1292,9 @@ defmodule SparkEx.Connect.ResultDecoder do
         {:ok, List.duplicate(%{}, decoded_row_count)}
 
       true ->
-        safe_dataframe_to_rows(df)
+        with {:ok, rows} <- safe_dataframe_to_rows(df) do
+          {:ok, SparkEx.Internal.NanosDecoder.restore(rows, df, wire_schema)}
+        end
     end
   end
 
