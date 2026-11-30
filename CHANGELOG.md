@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `SparkEx.Pipeline`: a programmatic API for Spark Declarative Pipelines
+  (Spark 4.1+). Create a dataflow graph, define streaming tables, materialized
+  views, temporary views and sinks, add append flows and Auto CDC flows (SCD
+  type 1 on Spark 4.2+, SCD type 2 with `track_history_column_list` /
+  `track_history_except_column_list` on Spark 4.3), register SQL definitions,
+  and run the graph with `run/2` or `stream_run/2` (dry runs, refresh and full
+  refresh selections), receiving `SparkEx.Pipeline.Event`s. The
+  `spark-pipelines` CLI and project spec files are out of scope. See
+  [Declarative Pipelines](docs/pipelines.md).
+
 ### Spark 4.3
 
 - Vendored protocol updated to Spark 4.3.0; Spark 3.5–4.2 servers remain

@@ -11,6 +11,7 @@ defmodule SparkEx.Connect.CommandEncoder do
     JavaUDF,
     MergeAction,
     MergeIntoTableCommand,
+    PipelineCommand,
     Plan,
     PythonUDTF,
     RemoveCachedRemoteRelationCommand,
@@ -373,6 +374,168 @@ defmodule SparkEx.Connect.CommandEncoder do
   end
 
   # --- Private helpers ---
+
+  # --- Declarative Pipelines ---
+
+  def encode_command({:pipeline, pipeline_command}, counter) do
+    {command_type, counter} = encode_pipeline_command(pipeline_command, counter)
+
+    {%Command{command_type: {:pipeline_command, %PipelineCommand{command_type: command_type}}},
+     counter}
+  end
+
+  defp encode_pipeline_command({:create_dataflow_graph, opts}, counter) do
+    graph = %PipelineCommand.CreateDataflowGraph{
+      default_catalog: Keyword.get(opts, :default_catalog),
+      default_database: Keyword.get(opts, :default_database),
+      sql_conf: opts |> Keyword.get(:sql_conf, %{}) |> stringify_options()
+    }
+
+    {{:create_dataflow_graph, graph}, counter}
+  end
+
+  defp encode_pipeline_command({:drop_dataflow_graph, graph_id}, counter) do
+    {{:drop_dataflow_graph, %PipelineCommand.DropDataflowGraph{dataflow_graph_id: graph_id}},
+     counter}
+  end
+
+  defp encode_pipeline_command({:define_output, graph_id, name, output_type, opts}, counter) do
+    output = %PipelineCommand.DefineOutput{
+      dataflow_graph_id: graph_id,
+      output_name: name,
+      output_type: encode_pipeline_output_type(output_type),
+      comment: Keyword.get(opts, :comment),
+      details: encode_pipeline_output_details(output_type, opts)
+    }
+
+    {{:define_output, output}, counter}
+  end
+
+  defp encode_pipeline_command(
+         {:define_flow, graph_id, flow_name, target, details, opts},
+         counter
+       ) do
+    {details, counter} = encode_pipeline_flow_details(details, counter)
+
+    flow = %PipelineCommand.DefineFlow{
+      dataflow_graph_id: graph_id,
+      flow_name: flow_name,
+      target_dataset_name: target,
+      sql_conf: opts |> Keyword.get(:sql_conf, %{}) |> stringify_options(),
+      details: details
+    }
+
+    {{:define_flow, flow}, counter}
+  end
+
+  defp encode_pipeline_command(
+         {:define_sql_graph_elements, graph_id, sql_text, file_path},
+         counter
+       ) do
+    sql = %PipelineCommand.DefineSqlGraphElements{
+      dataflow_graph_id: graph_id,
+      sql_text: sql_text,
+      sql_file_path: file_path
+    }
+
+    {{:define_sql_graph_elements, sql}, counter}
+  end
+
+  defp encode_pipeline_command({:start_run, graph_id, opts}, counter) do
+    run = %PipelineCommand.StartRun{
+      dataflow_graph_id: graph_id,
+      full_refresh_selection: Keyword.get(opts, :full_refresh, []),
+      full_refresh_all: Keyword.get(opts, :full_refresh_all, false),
+      refresh_selection: Keyword.get(opts, :refresh, []),
+      dry: Keyword.get(opts, :dry, false),
+      storage: Keyword.get(opts, :storage)
+    }
+
+    {{:start_run, run}, counter}
+  end
+
+  defp encode_pipeline_command(other, _counter) do
+    raise ArgumentError, "unsupported pipeline command: #{inspect(other)}"
+  end
+
+  defp encode_pipeline_output_type(:table), do: :TABLE
+  defp encode_pipeline_output_type(:materialized_view), do: :MATERIALIZED_VIEW
+  defp encode_pipeline_output_type(:temporary_view), do: :TEMPORARY_VIEW
+  defp encode_pipeline_output_type(:sink), do: :SINK
+
+  defp encode_pipeline_output_type(other),
+    do: raise(ArgumentError, "invalid pipeline output type: #{inspect(other)}")
+
+  defp encode_pipeline_output_details(:temporary_view, _opts), do: nil
+
+  defp encode_pipeline_output_details(:sink, opts) do
+    {:sink_details,
+     %PipelineCommand.DefineOutput.SinkDetails{
+       options: opts |> Keyword.get(:options, %{}) |> stringify_options(),
+       format: Keyword.get(opts, :format)
+     }}
+  end
+
+  defp encode_pipeline_output_details(_table_or_materialized_view, opts) do
+    {:table_details,
+     %PipelineCommand.DefineOutput.TableDetails{
+       table_properties: opts |> Keyword.get(:table_properties, %{}) |> stringify_options(),
+       partition_cols: Keyword.get(opts, :partition_cols, []),
+       clustering_columns: Keyword.get(opts, :cluster_by, []),
+       format: Keyword.get(opts, :format),
+       schema: encode_pipeline_schema(Keyword.get(opts, :schema))
+     }}
+  end
+
+  defp encode_pipeline_schema(nil), do: nil
+  defp encode_pipeline_schema(ddl) when is_binary(ddl), do: {:schema_string, ddl}
+
+  defp encode_pipeline_schema({:struct, _} = struct_type),
+    do: {:schema_data_type, SparkEx.Types.to_proto(struct_type)}
+
+  defp encode_pipeline_schema(%Spark.Connect.DataType{} = data_type),
+    do: {:schema_data_type, data_type}
+
+  defp encode_pipeline_schema(other),
+    do: raise(ArgumentError, "invalid pipeline table schema: #{inspect(other)}")
+
+  defp encode_pipeline_flow_details({:relation, df_plan}, counter) do
+    {relation, counter} = PlanEncoder.encode_relation(df_plan, counter)
+
+    {{:relation_flow_details,
+      %PipelineCommand.DefineFlow.WriteRelationFlowDetails{relation: relation}}, counter}
+  end
+
+  defp encode_pipeline_flow_details({:auto_cdc, source, opts}, counter) do
+    details = %PipelineCommand.DefineFlow.AutoCdcFlowDetails{
+      source: source,
+      keys: encode_pipeline_exprs(opts, :keys),
+      sequence_by: opts |> Keyword.fetch!(:sequence_by) |> PlanEncoder.encode_expression(),
+      apply_as_deletes: encode_pipeline_optional_expr(Keyword.get(opts, :apply_as_deletes)),
+      column_list: encode_pipeline_exprs(opts, :column_list),
+      except_column_list: encode_pipeline_exprs(opts, :except_column_list),
+      stored_as_scd_type: encode_pipeline_scd_type(Keyword.get(opts, :stored_as_scd_type)),
+      track_history_column_list: encode_pipeline_exprs(opts, :track_history_column_list),
+      track_history_except_column_list:
+        encode_pipeline_exprs(opts, :track_history_except_column_list)
+    }
+
+    {{:auto_cdc_flow_details, details}, counter}
+  end
+
+  defp encode_pipeline_exprs(opts, key) do
+    opts |> Keyword.get(key, []) |> Enum.map(&PlanEncoder.encode_expression/1)
+  end
+
+  defp encode_pipeline_optional_expr(nil), do: nil
+  defp encode_pipeline_optional_expr(expr), do: PlanEncoder.encode_expression(expr)
+
+  defp encode_pipeline_scd_type(nil), do: :SCD_TYPE_UNSPECIFIED
+  defp encode_pipeline_scd_type(1), do: :SCD_TYPE_1
+  defp encode_pipeline_scd_type(2), do: :SCD_TYPE_2
+
+  defp encode_pipeline_scd_type(other),
+    do: raise(ArgumentError, "stored_as_scd_type must be 1 or 2, got: #{inspect(other)}")
 
   defp encode_merge_action(
          {action_type, condition_expr, assignments},
